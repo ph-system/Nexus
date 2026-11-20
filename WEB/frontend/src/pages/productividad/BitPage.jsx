@@ -4,7 +4,9 @@ import { downloadBitExcel, fetchBitFilters, fetchBitGeneral, fetchBitNegocios, f
 import { useAuth } from "../../auth/AuthContext";
 import NegociosDetalleCard from "../../components/productividad/NegociosDetalleCard";
 import { Field, FilterBar, LoadingState, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoClass, cumplimientoLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
-import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useExcelDownload from "../../hooks/useExcelDownload";
+import { formatMoney } from "../../utils/format";
 
 const TRAMOS = ["30-90", "90+"];
 const TRAMO_GROUP_CLASS = { "30-90": "1", "90+": "2" };
@@ -13,10 +15,6 @@ const NEGOCIO_TIPOS = [
   { key: "refinanciamiento", label: "Refinanciamiento" },
   { key: "renegociacion", label: "Renegociación" },
 ];
-
-function formatMoney(value) {
-  return new Intl.NumberFormat("es-CL", { maximumFractionDigits: 0 }).format(Number(value || 0));
-}
 
 function formatPct(value) {
   return `${(Number(value || 0) * 100).toFixed(2)}%`;
@@ -57,14 +55,14 @@ export default function BitPage() {
   // Descargar el Excel con el detalle de todo lo medible: solo super admin.
   const { user } = useAuth();
   const esSuperAdmin = user?.role === "super_admin";
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, descargar] = useExcelDownload();
 
   useEffect(() => {
     async function loadFilters() {
       try {
         const data = await fetchBitFilters();
         setOptions({ periodos: data.periodos || [], ejecutivos: data.ejecutivos || [] });
-        setFilters((prev) => ({ ...prev, periodo: fechaVigente(prev.periodo, options.periodos, data.periodos) }));
+        setFilters((prev) => conCambios(prev, { periodo: fechaVigente(prev.periodo, options.periodos, data.periodos) }));
       } catch (err) {
         setError(err.message);
       }
@@ -91,30 +89,37 @@ export default function BitPage() {
     if (!filters.periodo || view === "negocios-detalle") {
       return;
     }
+    let vigente = true;
     async function loadData() {
       setLoading(true);
       setError("");
       try {
         if (view === "general") {
           const data = await fetchBitGeneral(filters);
+          if (!vigente) return;
           setGeneral({ rows: data.rows || [], total: data.total || null, metas: data.metas || [] });
           setContencionFile(data.contencion_file || "");
         } else if (view === "negocios") {
           const data = await fetchBitNegocios(filters);
+          if (!vigente) return;
           setNegocios({ rows: data.rows || [], total: data.total || null });
           setContencionFile(data.contencion_file || "");
         } else {
           const data = await fetchBitTramos(filters);
+          if (!vigente) return;
           setTramoData({ rows: data.rows || [] });
           setContencionFile(data.contencion_file || "");
         }
       } catch (err) {
-        setError(err.message);
+        if (vigente) setError(err.message);
       } finally {
-        setLoading(false);
+        if (vigente) setLoading(false);
       }
     }
     loadData();
+    return () => {
+      vigente = false;
+    };
   }, [view, filters, dataVersion]);
 
   useEffect(() => {
@@ -135,23 +140,7 @@ export default function BitPage() {
   }
 
   async function descargarExcel() {
-    setDescargando(true);
-    setError("");
-    try {
-      const { blob, filename } = await downloadBitExcel(filters.periodo);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "No se pudo descargar el Excel");
-    } finally {
-      setDescargando(false);
-    }
+    await descargar(() => downloadBitExcel(filters.periodo), setError);
   }
 
   const metaByTramo = useMemo(() => Object.fromEntries(general.metas.map((meta) => [meta.tramo, meta])), [general.metas]);

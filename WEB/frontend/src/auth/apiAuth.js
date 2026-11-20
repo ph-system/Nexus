@@ -1,19 +1,4 @@
-function resolveApiBase() {
-  const envBase = import.meta.env.VITE_API_URL;
-  if (envBase) {
-    return envBase;
-  }
-
-  return "";
-}
-
-const API_BASE = resolveApiBase();
-
-function notifySessionExpired() {
-  localStorage.removeItem("auth_access_token");
-  localStorage.removeItem("auth_user");
-  window.dispatchEvent(new Event("auth-session-expired"));
-}
+import { API_BASE, clearStoredSession as notifySessionExpired } from "../apiBase";
 
 export async function authLogin(email, password) {
   const res = await fetch(`${API_BASE}/api/auth/login`, {
@@ -37,17 +22,6 @@ export async function authRefresh() {
   if (!res.ok) {
     notifySessionExpired();
     throw new Error("Sesión expirada");
-  }
-  return res.json();
-}
-
-export async function authMe(accessToken) {
-  const res = await fetch(`${API_BASE}/api/auth/me`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!res.ok) {
-    notifySessionExpired();
-    throw new Error("No se pudo validar sesión");
   }
   return res.json();
 }

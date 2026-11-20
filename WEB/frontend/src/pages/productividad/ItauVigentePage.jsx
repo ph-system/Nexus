@@ -5,11 +5,9 @@ import ItauNegociosCard from "../../components/productividad/ItauNegociosCard";
 import { Field, FilterBar, LoadingState, PageHeader, SectionCard, StatusLegend, ViewTabs, aporteLegendItems, cumplimientoClass, cumplimientoLegendItems, exportFileName } from "../../components/productividad/ui";
 
 
-import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
-function formatMoney(value) {
-  return `${new Intl.NumberFormat("es-CL", { maximumFractionDigits: 0 }).format(Number(value || 0) / 1e6)} M`;
-}
-
+import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useExcelDownload from "../../hooks/useExcelDownload";
+import { formatMoneyM as formatMoney } from "../../utils/format";
 
 // El recupero de castigo se muestra en pesos: la meta es de pocos millones.
 function formatPesos(value) {
@@ -91,7 +89,6 @@ export default function ItauVigentePage() {
   const [castigo, setCastigo] = useState(null);
   // Meses con meta grupal (octubre 2026): todos los ejecutivos llevan el cumplimiento de la suma de sus casos.
   const [grupal, setGrupal] = useState(null);
-  const [fotosCuotas, setFotosCuotas] = useState(null);
   const [metasOpen, setMetasOpen] = useState(false);
   const [view, setView] = useState("resumen");
   const [metadata, setMetadata] = useState({ fecha_carga: "", periodo: "" });
@@ -100,7 +97,7 @@ export default function ItauVigentePage() {
   const { user, logout } = useAuth();
   // Descargar el Excel con el detalle de todo lo medible: solo super admin.
   const esSuperAdmin = user?.role === "super_admin";
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, descargar] = useExcelDownload();
   // Desde octubre 2026 el universo suma Inteligencia y los cruces vigente (sin los RUT de ejecutivos de castigo).
   const universoCanales = (metadata.canales || []).includes("INTELIGENCIA")
     ? "Call/Contact Center, Inteligencia y cruces vigente"
@@ -124,7 +121,7 @@ export default function ItauVigentePage() {
       try {
         const data = await fetchItauVigenteFilters();
         setOptions(data);
-        setFilters((prev) => ({ ...prev, fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
+        setFilters((prev) => conCambios(prev, { fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
       } catch (err) {
         setError(err.message);
       }
@@ -137,17 +134,18 @@ export default function ItauVigentePage() {
       return;
     }
 
+    let vigente = true;
     async function loadData() {
       setLoading(true);
       setError("");
       try {
         const data = await fetchItauVigenteGeneral(filters);
+        if (!vigente) return;
         setRows(data.rows || []);
         setTotal(data.total || null);
         setMetas(data.metas || []);
         setCastigo(data.castigo || null);
         setGrupal(data.meta_grupal ? data.grupal || null : null);
-        setFotosCuotas(data.recupero_no_medible || null);
         setMetadata({
           fecha_carga: data.fecha_carga || filters.fecha_carga,
           periodo: data.periodo || "",
@@ -156,13 +154,16 @@ export default function ItauVigentePage() {
           aporteCobertura: data.con_aporte_cobertura === true,
         });
       } catch (err) {
-        setError(err.message);
+        if (vigente) setError(err.message);
       } finally {
-        setLoading(false);
+        if (vigente) setLoading(false);
       }
     }
 
     loadData();
+    return () => {
+      vigente = false;
+    };
   }, [filters, dataVersion]);
 
   useEffect(() => {
@@ -179,23 +180,7 @@ export default function ItauVigentePage() {
   }, [metasOpen]);
 
   async function descargarExcel() {
-    setDescargando(true);
-    setError("");
-    try {
-      const { blob, filename } = await downloadItauVigenteExcel(filters.fecha_carga);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "No se pudo descargar el Excel");
-    } finally {
-      setDescargando(false);
-    }
+    await descargar(() => downloadItauVigenteExcel(filters.fecha_carga), setError);
   }
 
   function onFilter(name, value) {

@@ -4,7 +4,8 @@ import { useAuth } from "../../auth/AuthContext";
 import NegociosCard from "../../components/productividad/NegociosCard";
 import NegociosDetalleCard from "../../components/productividad/NegociosDetalleCard";
 import { EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoLegendItems, cumplimientoStatus, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
-import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useExcelDownload from "../../hooks/useExcelDownload";
 
 const initialFilters = {
   periodo: "",
@@ -125,7 +126,7 @@ export default function ScTardiaPage({ variante = "terreno" }) {
   const dataVersion = useDataVersion();
   const { user } = useAuth();
   const esSuperAdmin = user?.role === "super_admin";
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, descargar] = useExcelDownload();
   const [view, setView] = useState("general");
   const [filters, setFilters] = useState(initialFilters);
   const [options, setOptions] = useState({ periodos: [], zonas: [], ejecutivos: [] });
@@ -146,7 +147,7 @@ export default function ScTardiaPage({ variante = "terreno" }) {
           zonas: data.zonas || [],
           ejecutivos: data.ejecutivos || [],
         });
-        setFilters((prev) => ({ ...prev, periodo: fechaVigente(prev.periodo, options.periodos, data.periodos) }));
+        setFilters((prev) => conCambios(prev, { periodo: fechaVigente(prev.periodo, options.periodos, data.periodos) }));
       } catch (err) {
         setError(err.message);
       }
@@ -169,6 +170,7 @@ export default function ScTardiaPage({ variante = "terreno" }) {
   }, [filters.periodo, filters.zona, dataVersion]);
 
   useEffect(() => {
+    let vigente = true;
     async function loadData() {
       // Las pestañas de negocios cargan sus propios datos (NegociosCard y NegociosDetalleCard).
       if (!filters.periodo || view === "negocios" || view === "negocios-detalle") return;
@@ -176,14 +178,18 @@ export default function ScTardiaPage({ variante = "terreno" }) {
       setError("");
       try {
         const data = view === "general" ? await fetchGeneral(filters, apiBase) : await fetchCycle(filters, apiBase);
+        if (!vigente) return;
         setResult({ view, rows: data || [] });
       } catch (err) {
-        setError(err.message);
+        if (vigente) setError(err.message);
       } finally {
-        setLoading(false);
+        if (vigente) setLoading(false);
       }
     }
     loadData();
+    return () => {
+      vigente = false;
+    };
   }, [filters, view, dataVersion]);
 
   // Las metas se cargan al abrir el panel, para el mes de la fecha consultada.
@@ -246,23 +252,7 @@ export default function ScTardiaPage({ variante = "terreno" }) {
     if (!filters.periodo) {
       return;
     }
-    setDescargando(true);
-    setError("");
-    try {
-      const { blob, filename } = await downloadScTardiaExcel(filters.periodo, apiBase);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "No se pudo descargar el Excel");
-    } finally {
-      setDescargando(false);
-    }
+    await descargar(() => downloadScTardiaExcel(filters.periodo, apiBase), setError);
   }
 
   function onChange(name, value) {

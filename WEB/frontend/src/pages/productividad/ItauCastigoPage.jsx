@@ -4,11 +4,9 @@ import { downloadItauCastigoExcel, fetchItauCastigoFilters, fetchItauCastigoGene
 import { EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, EjecutivoDetalleFilter, cumplimientoClass, cumplimientoLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
 
 
-import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
-function formatMoney(value) {
-  return new Intl.NumberFormat("es-CL", { maximumFractionDigits: 0 }).format(Number(value || 0));
-}
-
+import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useExcelDownload from "../../hooks/useExcelDownload";
+import { formatMoney } from "../../utils/format";
 
 function formatPct(value) {
   return `${(Number(value || 0) * 100).toFixed(2)}%`;
@@ -93,14 +91,14 @@ export default function ItauCastigoPage() {
   const { user, logout } = useAuth();
   // Descargar el Excel con el detalle de todo lo medible: solo super admin.
   const esSuperAdmin = user?.role === "super_admin";
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, descargar] = useExcelDownload();
 
   useEffect(() => {
     async function loadFilters() {
       try {
         const data = await fetchItauCastigoFilters();
         setOptions(data);
-        setFilters((prev) => ({ ...prev, fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
+        setFilters((prev) => conCambios(prev, { fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
       } catch (err) {
         setError(err.message);
       }
@@ -170,23 +168,7 @@ export default function ItauCastigoPage() {
   }
 
   async function descargarExcel() {
-    setDescargando(true);
-    setError("");
-    try {
-      const { blob, filename } = await downloadItauCastigoExcel(filters.fecha_carga);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "No se pudo descargar el Excel");
-    } finally {
-      setDescargando(false);
-    }
+    await descargar(() => downloadItauCastigoExcel(filters.fecha_carga), setError);
   }
 
   // Pestañas Phoenix / Phoenix MCV: cada ejecutivo va en el cobrador donde tiene mas RUT; el resto de los RUT

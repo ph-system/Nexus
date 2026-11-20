@@ -4,7 +4,8 @@ import { useAuth } from "../../auth/AuthContext";
 import NegociosCard from "../../components/productividad/NegociosCard";
 import NegociosDetalleCard from "../../components/productividad/NegociosDetalleCard";
 import { EmptyRow, Field, FilterBar, LoadingState, PageHeader, Pagination, SectionCard, Segmented, StatusLegend, ViewTabs, aporteLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
-import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useExcelDownload from "../../hooks/useExcelDownload";
 
 const initialFilters = {
   periodo: "",
@@ -110,7 +111,7 @@ export default function ScTempranaPage() {
   const [error, setError] = useState("");
   const { user } = useAuth();
   const esSuperAdmin = user?.role === "super_admin";
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, descargar] = useExcelDownload();
   const hasActiveFilters =
   filters.ejecutivo ||
   operationSearch ||
@@ -139,8 +140,7 @@ export default function ScTempranaPage() {
           ejecutivos: data.ejecutivos || [],
           usuarios_gestion: data.usuarios_gestion || [],
         });
-        setFilters((prev) => ({
-          ...prev,
+        setFilters((prev) => conCambios(prev, {
           periodo: fechaVigente(prev.periodo, options.periodos, data.periodos),
         }));
       } catch (err) {
@@ -174,6 +174,7 @@ export default function ScTempranaPage() {
   }, [operationSearch]);
 
   useEffect(() => {
+    let vigente = true;
     async function loadData() {
       // Las pestañas de negocios cargan sus propios datos (NegociosCard y NegociosDetalleCard).
       if (!filters.periodo || view === "negocios" || view === "negocios-detalle") {
@@ -184,18 +185,24 @@ export default function ScTempranaPage() {
       try {
         if (view === "detalle") {
           const detail = await fetchScTempranaDetail({ ...filters, ...detailFilters, page: detailPage, page_size: detailPageSize });
+          if (!vigente) return;
           setDetailRows(detail.data || []);
           setDetailTotal(Number(detail.total || 0));
         } else {
-          setCycleRows(await fetchScTempranaCycle(filters));
+          const cycle = await fetchScTempranaCycle(filters);
+          if (!vigente) return;
+          setCycleRows(cycle);
         }
       } catch (err) {
-        setError(err.message);
+        if (vigente) setError(err.message);
       } finally {
-        setLoading(false);
+        if (vigente) setLoading(false);
       }
     }
     loadData();
+    return () => {
+      vigente = false;
+    };
   }, [filters, detailFilters, detailPage, detailPageSize, view, dataVersion]);
 
   // Excel con los cumplimientos y el detalle de lo medible, solo para super admin.
@@ -203,23 +210,7 @@ export default function ScTempranaPage() {
     if (!filters.periodo) {
       return;
     }
-    setDescargando(true);
-    setError("");
-    try {
-      const { blob, filename } = await downloadScTempranaExcel(filters.periodo);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "No se pudo descargar el Excel");
-    } finally {
-      setDescargando(false);
-    }
+    await descargar(() => downloadScTempranaExcel(filters.periodo), setError);
   }
 
   function onChange(name, value) {

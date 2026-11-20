@@ -3,20 +3,13 @@ import json
 import logging
 import os
 import re
-import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
 
 import openpyxl
 import pyodbc
-from dotenv import load_dotenv
-
-
-def load_env_files() -> None:
-    root_dir = Path(__file__).resolve().parents[1]
-    load_dotenv(root_dir / ".env")
-    load_dotenv(root_dir / "ETL" / ".env")
+from etl_comun import load_env_files, sql_ident
 
 
 load_env_files()
@@ -77,9 +70,6 @@ def normalize_header(value: object) -> str:
     return re.sub(r"[^A-Z0-9]+", "_", text).strip("_")
 
 
-EXPECTED_HEADER_KEYS = {normalize_header(header): (header, sql_name) for header, sql_name in EXPECTED_COLUMNS}
-
-
 def pick_driver() -> str:
     available = list(pyodbc.drivers())
     preferred = []
@@ -118,10 +108,6 @@ def connect() -> pyodbc.Connection:
     if driver != "SQL Server":
         conn_str += "Encrypt=yes;"
     return pyodbc.connect(conn_str)
-
-
-def sql_ident(name: str) -> str:
-    return "[" + str(name).replace("]", "]]") + "]"
 
 
 def setup_logger() -> logging.Logger:

@@ -5,11 +5,9 @@ import ItauNegociosCard from "../../components/productividad/ItauNegociosCard";
 import { Field, FilterBar, LoadingState, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoClass, cumplimientoLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
 
 
-import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
-function formatMoney(value) {
-  return `${new Intl.NumberFormat("es-CL", { maximumFractionDigits: 0 }).format(Number(value || 0) / 1e6)} M`;
-}
-
+import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useExcelDownload from "../../hooks/useExcelDownload";
+import { formatMoneyM as formatMoney } from "../../utils/format";
 
 function formatPct(value) {
   if (value === null || value === undefined) {
@@ -63,26 +61,10 @@ export default function ItauVencidaPage() {
   const { user, logout } = useAuth();
   // Descargar el Excel con el detalle de todo lo medible: solo super admin.
   const esSuperAdmin = user?.role === "super_admin";
-  const [descargando, setDescargando] = useState(false);
+  const [descargando, descargar] = useExcelDownload();
 
   async function descargarExcel() {
-    setDescargando(true);
-    setError("");
-    try {
-      const { blob, filename } = await downloadItauVencidaExcel(filters.fecha_carga);
-      const url = window.URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "No se pudo descargar el Excel");
-    } finally {
-      setDescargando(false);
-    }
+    await descargar(() => downloadItauVencidaExcel(filters.fecha_carga), setError);
   }
 
   useEffect(() => {
@@ -90,7 +72,7 @@ export default function ItauVencidaPage() {
       try {
         const data = await fetchItauVencidaFilters();
         setOptions(data);
-        setFilters((prev) => ({ ...prev, fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
+        setFilters((prev) => conCambios(prev, { fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
       } catch (err) {
         setError(err.message);
       }
@@ -117,11 +99,13 @@ export default function ItauVencidaPage() {
       return;
     }
 
+    let vigente = true;
     async function loadData() {
       setLoading(true);
       setError("");
       try {
         const data = await fetchItauVencidaGeneral(filters);
+        if (!vigente) return;
         setRows(data.rows || []);
         setTotal(data.total || null);
         setMetas(data.metas || []);
@@ -129,13 +113,16 @@ export default function ItauVencidaPage() {
         setFiltrosMedibles(data.filtros_medibles || []);
         setMetadata({ fecha_carga: data.fecha_carga || filters.fecha_carga, periodo: data.periodo || "" });
       } catch (err) {
-        setError(err.message);
+        if (vigente) setError(err.message);
       } finally {
-        setLoading(false);
+        if (vigente) setLoading(false);
       }
     }
 
     loadData();
+    return () => {
+      vigente = false;
+    };
   }, [filters, dataVersion]);
 
   useEffect(() => {

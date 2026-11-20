@@ -8,12 +8,11 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
 
 import pandas as pd
 import pyodbc
 import requests
-from dotenv import load_dotenv
+from etl_comun import load_env_files
 
 
 CASTIGO_TABLE = "dbo.tmp_BIT_castigo"
@@ -74,12 +73,6 @@ class BitSources:
     asignacion: pd.DataFrame | None = None
     asignacion_source_file: str | None = None
     asignacion_period: str | None = None
-
-
-def load_env_files() -> None:
-    root_dir = Path(__file__).resolve().parents[1]
-    load_dotenv(root_dir / ".env")
-    load_dotenv(root_dir / "ETL" / ".env")
 
 
 def pick_driver() -> str:
@@ -525,20 +518,6 @@ def get_table_columns(cur: pyodbc.Cursor, table_name: str) -> set[str]:
         (schema, table),
     )
     return {str(row[0]).upper() for row in cur.fetchall()}
-
-
-def is_table_column_nullable(cur: pyodbc.Cursor, table_name: str, column_name: str) -> bool:
-    schema, table = split_table_name(table_name)
-    cur.execute(
-        """
-        SELECT IS_NULLABLE
-        FROM INFORMATION_SCHEMA.COLUMNS
-        WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND UPPER(COLUMN_NAME) = UPPER(?)
-        """,
-        (schema, table, column_name),
-    )
-    row = cur.fetchone()
-    return bool(row and str(row[0]).strip().upper() == "YES")
 
 
 def sanitize_excel_columns(excel_columns: list[str]) -> list[str]:
