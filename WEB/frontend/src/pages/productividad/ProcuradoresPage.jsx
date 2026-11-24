@@ -56,7 +56,7 @@ function cumplimientoFraccionClass(value) {
 }
 
 
-function CeldaVariable({ variable, dato, mapeada }) {
+function CeldaVariable({ variable, dato }) {
   if (!dato) {
     return <span className="pd-muted">—</span>;
   }
@@ -71,7 +71,7 @@ function CeldaVariable({ variable, dato, mapeada }) {
       {dato.meta === null ? (
         <span className="pd-muted pd-small">sin meta</span>
       ) : (
-        <span className={cumplimientoFraccionClass(mapeada || dato.manual ? dato.cumplimiento : null)}>{sinLogro ? "N/D" : formatPct(dato.cumplimiento)}</span>
+        <span className={cumplimientoFraccionClass(dato.cumplimiento)}>{sinLogro ? "N/D" : formatPct(dato.cumplimiento)}</span>
       )}
     </span>
   );
@@ -208,11 +208,7 @@ export default function ProcuradoresPage() {
       <SectionCard
         key={item.cartera}
         title={item.titulo}
-        description={
-          item.aviso
-          || (!item.mapeada ? "Sin fuente de gestiones: solo se muestran las metas."
-            : item.fuente === "api" ? "Gestiones de la API de hitos (fecha del trámite en el PJUD)." : "")
-        }
+        description={item.aviso || (item.fuente === "api" ? "Gestiones de la API de hitos (fecha del trámite en el PJUD)." : "")}
         exportName={exportFileName("Procuradores", item.titulo, periodo)}
         bodyClassName=""
         footer={<StatusLegend items={cumplimientoLegendItems} />}
@@ -237,7 +233,7 @@ export default function ProcuradoresPage() {
                   <td className="pd-cell-ejecutivo">{row.ejecutivo}</td>
                   {columnas.map((variable) => (
                     <td key={variable.key} className="pd-num">
-                      <CeldaVariable variable={variable.key} dato={row.variables[variable.key]} mapeada={item.mapeada} />
+                      <CeldaVariable variable={variable.key} dato={row.variables[variable.key]} />
                     </td>
                   ))}
                   <td className="pd-num pd-group-start" title={row.pendientes.length ? `Falta: ${row.pendientes.join(", ")}` : undefined}>

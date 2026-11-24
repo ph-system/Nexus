@@ -26,7 +26,8 @@ COBRADORES = ("Phoenix", "Phoenix MCV")
 
 
 def _grupos(cobrador: str, filas: list[dict]) -> list[tuple[str, list[dict]]]:
-    # Igual que la pagina: Phoenix muestra el efectivo recuperado stock; Phoenix MCV, la contencion cruce vigente.
+    # Igual que la pagina: Phoenix MCV agrega la contencion cruce vigente. La efectividad usa el mismo recupero que
+    # se compara contra la meta (AVANCE) sobre la deuda asignada.
     # La meta es del cobrador: en el total va una sola vez, no la suma de las filas.
     meta_cobrador = next((f["meta_cobrador"] for f in filas if f.get("meta_cobrador")), 0)
     grupos = [
@@ -36,12 +37,10 @@ def _grupos(cobrador: str, filas: list[dict]) -> list[tuple[str, list[dict]]]:
             ratio("%CUMPL", 1, 0, PCT, tope=TOPE_CUMPLIMIENTO, si_cero=0),
         ]),
     ]
-    if cobrador != "Phoenix MCV":
-        grupos.append(("EFECTIVO RECUP. STOCK", [valor("RECUPERO", "recupero_total", MONEDA)]))
     grupos += [
         ("EFECTIVIDAD", [
             valor("ASIGNADO", "monto_asignado", MONEDA),
-            valor("RECUP. ASIG.", "recupero_asignado", MONEDA),
+            valor("RECUPERO", "recupero_meta", MONEDA),
             ratio("%EFECT.", 1, 0, PCT2),
         ]),
         ("COBERTURA 4° DÍA HÁBIL", [

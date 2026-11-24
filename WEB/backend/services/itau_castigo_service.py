@@ -623,6 +623,7 @@ def get_general(filters: dict) -> dict:
         meta_cobrador = float(row.get("Meta_Cobrador") or 0)
         cobrador_vista = row.get("Cobrador_Vista") or ""
         asignado = float(row.get("Monto_Asignado") or 0)
+        recupero_meta = float(row.get("Recupero_Meta") or 0)
         recupero_asignado = float(row.get("Recupero_Asignado") or 0)
         ruts_asignados = int(row.get("Ruts_Asignados") or 0)
         ruts_gestionados = int(row.get("Ruts_Gestionados") or 0)
@@ -634,10 +635,11 @@ def get_general(filters: dict) -> dict:
                 "cobrador_vista": cobrador_vista,
                 "deuda_total": deuda,
                 "recupero_total": recupero,
-                "recupero_meta": float(row.get("Recupero_Meta") or 0),
+                "recupero_meta": recupero_meta,
                 "monto_asignado": asignado,
                 "recupero_asignado": recupero_asignado,
-                "pct_efectividad": _safe_div(recupero_asignado, asignado),
+                # Efectividad: todo el recupero del ejecutivo (columna Recupero) sobre su deuda asignada.
+                "pct_efectividad": _safe_div(recupero_meta, asignado),
                 "ruts_asignados": ruts_asignados,
                 "ruts_gestionados": ruts_gestionados,
                 "pct_cobertura": _safe_div(ruts_gestionados, ruts_asignados),
@@ -657,7 +659,7 @@ def get_general(filters: dict) -> dict:
         total_cruce_cont += cruce_cont
         total_deuda += deuda
         total_recupero += recupero
-        total_recupero_meta += float(row.get("Recupero_Meta") or 0)
+        total_recupero_meta += recupero_meta
         total_meta += meta
         if meta_cobrador:
             metas_cobrador[cobrador_vista] = meta_cobrador
@@ -679,7 +681,7 @@ def get_general(filters: dict) -> dict:
             "recupero_meta": total_recupero_meta,
             "monto_asignado": total_asignado,
             "recupero_asignado": total_recupero_asignado,
-            "pct_efectividad": _safe_div(total_recupero_asignado, total_asignado),
+            "pct_efectividad": _safe_div(total_recupero_meta, total_asignado),
             "ruts_asignados": total_ruts_asignados,
             "ruts_gestionados": total_ruts_gestionados,
             "pct_cobertura": _safe_div(total_ruts_gestionados, total_ruts_asignados),
