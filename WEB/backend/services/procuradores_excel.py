@@ -30,7 +30,7 @@ TITULOS = {
 }
 # Recupero va en MM$ y gestion judicial en %, como en la planilla.
 FORMATOS = {"recupero": MONEDA, "gestion_judicial": 'General"%"'}
-HOJAS_DETALLE = ("embargos", "oficios", "notificaciones", "incautaciones")
+HOJAS_DETALLE = ("notificaciones", "embargos", "oficios", "incautaciones")
 
 
 def _bloques(cartera: dict) -> list[dict]:

@@ -25,9 +25,9 @@ function formatEfectividad(row) {
 }
 
 
-// La efectividad se mide solo con el recupero de los RUT asignados del cobrador, que puede diferir de la columna Recupero.
+// La efectividad usa el mismo recupero de la columna Recupero sobre la deuda asignada.
 function efectividadTitle(row) {
-  return `Recupero asignado $${formatMoney(row.recupero_asignado)} de $${formatMoney(row.monto_asignado)}`;
+  return `Recupero $${formatMoney(row.recupero_meta)} de $${formatMoney(row.monto_asignado)}`;
 }
 
 
@@ -192,13 +192,11 @@ export default function ItauCastigoPage() {
       return null;
     }
     const deuda = tabRows.reduce((acc, row) => acc + Number(row.deuda_total || 0), 0);
-    // recupero_total = efectivo recuperado stock (solo RUT del cobrador); recupero_meta = todo lo recuperado por el ejecutivo.
-    const recupero = tabRows.reduce((acc, row) => acc + Number(row.recupero_total || 0), 0);
+    // recupero_meta = todo lo recuperado por el ejecutivo; es la base de la efectividad y del cumplimiento.
     const recuperoMeta = tabRows.reduce((acc, row) => acc + Number(row.recupero_meta || 0), 0);
     const metaCobrador = Number(tabRows.find((row) => Number(row.meta_cobrador || 0) > 0)?.meta_cobrador || 0);
     const meta = metaCobrador || tabRows.reduce((acc, row) => acc + Number(row.meta_recupero || 0), 0);
     const asignado = tabRows.reduce((acc, row) => acc + Number(row.monto_asignado || 0), 0);
-    const recuperoAsignado = tabRows.reduce((acc, row) => acc + Number(row.recupero_asignado || 0), 0);
     const rutsAsignados = tabRows.reduce((acc, row) => acc + Number(row.ruts_asignados || 0), 0);
     const rutsGestionados = tabRows.reduce((acc, row) => acc + Number(row.ruts_gestionados || 0), 0);
     const cruceIni = tabRows.reduce((acc, row) => acc + Number(row.cruce_saldo_ini || 0), 0);
@@ -206,11 +204,9 @@ export default function ItauCastigoPage() {
     return {
       ejecutivo: "Total general",
       deuda_total: deuda,
-      recupero_total: recupero,
       recupero_meta: recuperoMeta,
       monto_asignado: asignado,
-      recupero_asignado: recuperoAsignado,
-      pct_efectividad: asignado ? recuperoAsignado / asignado : 0,
+      pct_efectividad: asignado ? recuperoMeta / asignado : 0,
       ruts_asignados: rutsAsignados,
       ruts_gestionados: rutsGestionados,
       pct_cobertura: rutsAsignados ? rutsGestionados / rutsAsignados : 0,
@@ -269,17 +265,12 @@ export default function ItauCastigoPage() {
 
   function renderGeneralTable() {
     const groupClass = productoTab === "Phoenix" ? 1 : 2;
-    // Phoenix MCV suma la contencion cruce vigente; Phoenix, el efectivo recuperado stock.
+    // Phoenix MCV suma la contencion cruce vigente.
     const esMcv = productoTab === "Phoenix MCV";
-    const columnas = ["Deuda Asignada", "Recupero"];
-    if (!esMcv) {
-      columnas.push("Efectivo recuperado stock");
-    }
-    columnas.push("% Efectividad", "% Cobertura gestión 4° día hábil");
+    const columnas = ["Deuda Asignada", "Recupero", "% Efectividad", "% Cobertura gestión 4° día hábil"];
     if (esMcv) {
       columnas.push("% Contención cruce vigente");
     }
-    const stockTitle = "Recupero solo de los RUT Phoenix, sin Phoenix MCV";
     return (
       <>
         <div className="pd-table-scroll">
@@ -302,7 +293,6 @@ export default function ItauCastigoPage() {
                   <td className="pd-cell-ejecutivo">{row.ejecutivo}</td>
                   <td className="pd-num pd-group-start">${formatMoney(row.monto_asignado)}</td>
                   <td className="pd-num">${formatMoney(row.recupero_meta)}</td>
-                  {!esMcv && <td className="pd-num" title={stockTitle}>${formatMoney(row.recupero_total)}</td>}
                   <td className="pd-num" title={efectividadTitle(row)}>{formatEfectividad(row)}</td>
                   <td className="pd-num" title={`${row.ruts_gestionados || 0} de ${row.ruts_asignados || 0} RUT`}>{formatCobertura(row)}</td>
                   {esMcv && <td className="pd-num" title={contencionCruceTitle(row)}>{formatContencionCruce(row)}</td>}
@@ -317,7 +307,6 @@ export default function ItauCastigoPage() {
                   <td>{tabTotal.ejecutivo}</td>
                   <td className="pd-num pd-group-start">${formatMoney(tabTotal.monto_asignado)}</td>
                   <td className="pd-num">${formatMoney(tabTotal.recupero_meta)}</td>
-                  {!esMcv && <td className="pd-num" title={stockTitle}>${formatMoney(tabTotal.recupero_total)}</td>}
                   <td className="pd-num" title={efectividadTitle(tabTotal)}>{formatEfectividad(tabTotal)}</td>
                   <td className="pd-num" title={`${tabTotal.ruts_gestionados} de ${tabTotal.ruts_asignados} RUT`}>{formatCobertura(tabTotal)}</td>
                   {esMcv && <td className="pd-num" title={contencionCruceTitle(tabTotal)}>{formatContencionCruce(tabTotal)}</td>}
