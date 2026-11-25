@@ -4,7 +4,7 @@ import { downloadItauCastigoExcel, fetchItauCastigoFilters, fetchItauCastigoGene
 import { EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, EjecutivoDetalleFilter, cumplimientoClass, cumplimientoLegendItems, isPhoenixOGrupal, exportFileName } from "../../components/productividad/ui";
 
 
-import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
 import useExcelDownload from "../../hooks/useExcelDownload";
 import { formatMoney } from "../../utils/format";
 
@@ -98,6 +98,8 @@ export default function ItauCastigoPage() {
     async function loadFilters() {
       try {
         const data = await fetchItauCastigoFilters();
+        // Solo la ultima fecha cargada de cada mes.
+        data.fechas_carga = ultimaDelMes(data.fechas_carga);
         setOptions(data);
         setFilters((prev) => conCambios(prev, { fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
       } catch (err) {
@@ -452,7 +454,7 @@ export default function ItauCastigoPage() {
           </>
         }
         note={`Base: ${formatDate(metadata.fecha_carga || filters.fecha_carga) || "N/D"} · Mes metas/carterizado: ${formatDate(metadata.periodo) || "N/D"} · Corte cobertura gestión: ${formatDate(metadata.corte_cobertura) || "N/D"}`}>
-        <Field label="Fecha de carga">
+        <Field label="Fecha">
           <select className="form-select" value={filters.fecha_carga} onChange={(e) => onFilter("fecha_carga", e.target.value)}>
             {options.fechas_carga.map((value) => (
               <option key={value} value={value}>

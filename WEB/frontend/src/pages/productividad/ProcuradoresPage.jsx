@@ -309,7 +309,7 @@ export default function ProcuradoresPage() {
           </>
         }
       >
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={periodo} onChange={(e) => setPeriodo(e.target.value)}>
             {periodos.map((value) => (
               <option key={value} value={value}>

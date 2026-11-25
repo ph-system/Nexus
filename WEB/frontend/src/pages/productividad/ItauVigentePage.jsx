@@ -5,7 +5,7 @@ import ItauNegociosCard from "../../components/productividad/ItauNegociosCard";
 import { Field, FilterBar, LoadingState, PageHeader, SectionCard, StatusLegend, ViewTabs, aporteLegendItems, cumplimientoClass, cumplimientoLegendItems, exportFileName } from "../../components/productividad/ui";
 
 
-import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
 import useExcelDownload from "../../hooks/useExcelDownload";
 import { formatMoneyM as formatMoney } from "../../utils/format";
 
@@ -120,6 +120,8 @@ export default function ItauVigentePage() {
     async function loadFilters() {
       try {
         const data = await fetchItauVigenteFilters();
+        // Solo la ultima fecha cargada de cada mes.
+        data.fechas_carga = ultimaDelMes(data.fechas_carga);
         setOptions(data);
         setFilters((prev) => conCambios(prev, { fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
       } catch (err) {
@@ -548,7 +550,7 @@ export default function ItauVigentePage() {
         }
         note={`Base: contención Phoenix ${formatDate(metadata.fecha_carga || filters.fecha_carga) || "N/D"}, fases 1 a 3 ${universoCanales}${castigo ? ` · Recupero castigo: ${formatDate(castigo.fecha_recupero) || "N/D"}` : ""}`}
       >
-        <Field label="Fecha de carga">
+        <Field label="Fecha">
           <select className="form-select" value={filters.fecha_carga} onChange={(e) => onFilter("fecha_carga", e.target.value)}>
             {options.fechas_carga.map((value) => (
               <option key={value} value={value}>

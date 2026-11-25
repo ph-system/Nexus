@@ -349,7 +349,7 @@ export default function GmPage() {
         }
         note={view === "bucket" ? "La vista bucket consolida todos los ejecutivos del periodo." : null}
       >
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={filters.periodo} onChange={(e) => onChange("periodo", e.target.value)}>
             {options.periodos.map((v) => (
               <option key={v} value={v}>
