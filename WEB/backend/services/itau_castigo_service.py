@@ -212,6 +212,27 @@ RUT_EJECUTIVO_CTE = f"""
            AND h.rn = 1
     )"""
 
+# Contencion cruce vigente: la operacion sigue al ejecutivo del carterizado del mes, en su cobrador hogar, aunque
+# el RUT este asignado en castigo a otro cobrador. Sin carterizado usa el ejecutivo y cobrador de la asignacion o
+# del recupero, y si tampoco esta ahi va a la fila grupal PHOENIX de Phoenix MCV. Parametro: mes_carterizado.
+CRUCE_JOINS_SQL = """
+        LEFT JOIN rut_ej f
+            ON f.RUT = x.RUT
+        LEFT JOIN dbo.tmp_carterizado_ITAU_CASTIGO c
+            ON c.rut = x.RUT
+           AND c.mes_carterizado = ?
+        LEFT JOIN hogar h
+            ON h.Ejecutivo_Cart = c.ejecutivo
+           AND h.rn = 1"""
+CRUCE_EJECUTIVO_SQL = (
+    f"CASE WHEN h.Ejecutivo_Cart IS NOT NULL THEN h.Ejecutivo_Cart "
+    f"ELSE COALESCE(f.Ejecutivo, '{DEFAULT_EXECUTIVE}') END"
+)
+CRUCE_COBRADOR_SQL = (
+    "CASE WHEN h.Ejecutivo_Cart IS NOT NULL THEN h.Cobrador "
+    "ELSE COALESCE(f.Cobrador, 'Phoenix MCV') END"
+)
+
 
 @cached_view
 def get_recupero_detalle(filters: dict) -> list[dict]:
@@ -368,22 +389,14 @@ def get_cruce_detalle(filters: dict) -> list[dict]:
             GROUP BY RUT, OPER
         )
         SELECT
-            COALESCE(f.Ejecutivo, h.Ejecutivo_Cart, '{DEFAULT_EXECUTIVE}') AS Ejecutivo,
-            COALESCE(f.Cobrador, h.Cobrador, 'Phoenix MCV') AS Cobrador,
+            {CRUCE_EJECUTIVO_SQL} AS Ejecutivo,
+            {CRUCE_COBRADOR_SQL} AS Cobrador,
             x.RUT,
             x.OPER,
             x.Saldo_Ini,
             x.Saldo_Cont
         FROM cruce_op x
-        LEFT JOIN rut_ej f
-            ON f.RUT = x.RUT
-        LEFT JOIN dbo.tmp_carterizado_ITAU_CASTIGO c
-            ON f.RUT IS NULL
-           AND c.rut = x.RUT
-           AND c.mes_carterizado = ?
-        LEFT JOIN hogar h
-            ON h.Ejecutivo_Cart = c.ejecutivo
-           AND h.rn = 1
+        {CRUCE_JOINS_SQL}
         OPTION (HASH JOIN)
         """,
         (
@@ -493,27 +506,17 @@ def get_general(filters: dict) -> dict:
           AND UPPER(CANAL) LIKE '%CRUCE VIGENTE%'
         GROUP BY RUT, OPER
     ), cruce_ej AS (
-        -- Todo el cruce vigente, este o no el RUT en la asignacion de castigo. Los RUT de la asignacion o del
-        -- recupero usan su ejecutivo y cobrador; el resto va al ejecutivo del carterizado en su cobrador hogar,
-        -- y sin carterizar a la fila grupal PHOENIX de Phoenix MCV.
+        -- Todo el cruce vigente, este o no el RUT en la asignacion de castigo (regla en CRUCE_JOINS_SQL).
         SELECT
-            COALESCE(f.Ejecutivo, h.Ejecutivo_Cart, '{DEFAULT_EXECUTIVE}') AS Ejecutivo,
-            COALESCE(f.Cobrador, h.Cobrador, 'Phoenix MCV') AS Cobrador,
+            {CRUCE_EJECUTIVO_SQL} AS Ejecutivo,
+            {CRUCE_COBRADOR_SQL} AS Cobrador,
             SUM(x.Saldo_Ini) AS Cruce_Saldo_Ini,
             SUM(x.Saldo_Cont) AS Cruce_Saldo_Cont
         FROM cruce_op x
-        LEFT JOIN rut_ej f
-            ON f.RUT = x.RUT
-        LEFT JOIN dbo.tmp_carterizado_ITAU_CASTIGO c
-            ON f.RUT IS NULL
-           AND c.rut = x.RUT
-           AND c.mes_carterizado = ?
-        LEFT JOIN hogar h
-            ON h.Ejecutivo_Cart = c.ejecutivo
-           AND h.rn = 1
+        {CRUCE_JOINS_SQL}
         GROUP BY
-            COALESCE(f.Ejecutivo, h.Ejecutivo_Cart, '{DEFAULT_EXECUTIVE}'),
-            COALESCE(f.Cobrador, h.Cobrador, 'Phoenix MCV')
+            {CRUCE_EJECUTIVO_SQL},
+            {CRUCE_COBRADOR_SQL}
     ), llaves AS (
         SELECT Ejecutivo, Cobrador FROM agg
         UNION

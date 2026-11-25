@@ -415,7 +415,7 @@ export default function LaAraucanaPage() {
       />
 
       <FilterBar>
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={selected.periodo} onChange={(e) => onPeriodo(e.target.value)} disabled={loadingFilters}>
             {!filters.periodos.length && <option value="">{loadingFilters ? "Cargando..." : "Sin meses"}</option>}
             {filters.periodos.map((v) => (

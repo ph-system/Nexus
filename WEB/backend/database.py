@@ -150,6 +150,31 @@ def run_query_judicial(sql: str, params: tuple = ()) -> list[dict]:
     return [dict(zip(columns, row)) for row in rows]
 
 
+def run_query_forum(sql: str, params: dict | tuple | None = None) -> list[dict]:
+    """Base PostgreSQL de la plataforma judicial (BD_HOST en el .env): gestiones de Forum. Solo lectura."""
+    import psycopg  # solo lo usa Forum: si falta el paquete, las demas consultas siguen funcionando
+    from psycopg.rows import dict_row
+
+    load_env_files()
+    host, user, password, dbname = (os.getenv(v) for v in ("BD_HOST", "BD_USER", "BD_PASS", "BD_NAME"))
+    if not all([host, user, password, dbname]):
+        raise RuntimeError("Faltan variables BD_HOST, BD_USER, BD_PASS o BD_NAME en .env")
+
+    with psycopg.connect(
+        host=host,
+        port=os.getenv("BD_PORT") or 5432,
+        user=user,
+        password=password,
+        dbname=dbname,
+        connect_timeout=30,
+        row_factory=dict_row,
+    ) as cn:
+        cn.read_only = True
+        with cn.cursor() as cur:
+            cur.execute(sql, params)
+            return cur.fetchall()
+
+
 def run_query_sets(sql: str, params: tuple = ()) -> list[list[dict]]:
     """Execute one SQL batch and return every tabular result set.
 

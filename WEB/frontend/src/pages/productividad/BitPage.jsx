@@ -365,7 +365,7 @@ export default function BitPage() {
           </>
         }
       >
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={filters.periodo} onChange={(e) => onFilter("periodo", e.target.value)}>
             {options.periodos.map((v) => (
               <option key={v} value={v}>

@@ -276,7 +276,7 @@ export default function SthPage() {
           </>
         }
       >
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={filters.periodo} onChange={(e) => onChange("periodo", e.target.value)}>
             {options.periodos.map((v) => (
               <option key={v} value={v}>

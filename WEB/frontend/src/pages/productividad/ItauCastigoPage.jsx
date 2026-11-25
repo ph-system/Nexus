@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "../../auth/AuthContext";
 import { downloadItauCastigoExcel, fetchItauCastigoFilters, fetchItauCastigoGeneral, fetchItauCastigoNuevosConvenios } from "../../api";
-import { EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, EjecutivoDetalleFilter, cumplimientoClass, cumplimientoLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
+import { EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, EjecutivoDetalleFilter, cumplimientoClass, cumplimientoLegendItems, isPhoenixOGrupal, exportFileName } from "../../components/productividad/ui";
 
 
-import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
 import useExcelDownload from "../../hooks/useExcelDownload";
 import { formatMoney } from "../../utils/format";
 
@@ -38,8 +38,9 @@ function formatCobertura(row) {
 
 
 // Contencion cruce vigente: saldo contenido / saldo inicial de la contencion Itau Vencida (canal cruce vigente).
+// Se muestra redondeado a entero, como la tabla dinamica de seguimiento.
 function formatContencionCruce(row) {
-  return Number(row.cruce_saldo_ini || 0) > 0 ? formatPct(row.pct_contencion_cruce) : "N/D";
+  return Number(row.cruce_saldo_ini || 0) > 0 ? `${Math.round(Number(row.pct_contencion_cruce || 0) * 100)}%` : "N/D";
 }
 
 
@@ -97,6 +98,8 @@ export default function ItauCastigoPage() {
     async function loadFilters() {
       try {
         const data = await fetchItauCastigoFilters();
+        // Solo la ultima fecha cargada de cada mes.
+        data.fechas_carga = ultimaDelMes(data.fechas_carga);
         setOptions(data);
         setFilters((prev) => conCambios(prev, { fecha_carga: fechaVigente(prev.fecha_carga, options.fechas_carga, data.fechas_carga) }));
       } catch (err) {
@@ -113,7 +116,7 @@ export default function ItauCastigoPage() {
     }
     fetchItauCastigoFilters(filters.fecha_carga)
       .then((data) => {
-        const disponibles = data.ejecutivos || [];
+        const disponibles = (data.ejecutivos || []).filter((value) => !isPhoenixOGrupal(value));
         setOptions((prev) => ({ ...prev, ejecutivos: disponibles }));
         setFilters((prev) => (prev.ejecutivo && !disponibles.includes(prev.ejecutivo) ? { ...prev, ejecutivo: "" } : prev));
       })
@@ -185,22 +188,25 @@ export default function ItauCastigoPage() {
     [rows, productoTab]
   );
 
-  // Total de la pestaña: se suma primero y se divide despues, igual que el total del backend (tope 130%).
-  // La meta es del cobrador, asi que se cuenta una sola vez y se compara contra todo el recupero del cobrador.
+  // La fila grupal PHOENIX no se muestra y el Total general suma solo a los ejecutivos visibles.
+  const tabRowsVisibles = useMemo(() => tabRows.filter((row) => !isPhoenixOGrupal(row.ejecutivo)), [tabRows]);
+
+  // Total de la pestaña: solo los ejecutivos (sin la fila grupal PHOENIX). Se suma primero y se divide despues
+  // (tope 130%). La meta es del cobrador: se cuenta una sola vez y se compara contra el recupero de los ejecutivos.
   const tabTotal = useMemo(() => {
-    if (!tabRows.length) {
+    if (!tabRowsVisibles.length) {
       return null;
     }
-    const deuda = tabRows.reduce((acc, row) => acc + Number(row.deuda_total || 0), 0);
+    const deuda = tabRowsVisibles.reduce((acc, row) => acc + Number(row.deuda_total || 0), 0);
     // recupero_meta = todo lo recuperado por el ejecutivo; es la base de la efectividad y del cumplimiento.
-    const recuperoMeta = tabRows.reduce((acc, row) => acc + Number(row.recupero_meta || 0), 0);
+    const recuperoMeta = tabRowsVisibles.reduce((acc, row) => acc + Number(row.recupero_meta || 0), 0);
     const metaCobrador = Number(tabRows.find((row) => Number(row.meta_cobrador || 0) > 0)?.meta_cobrador || 0);
-    const meta = metaCobrador || tabRows.reduce((acc, row) => acc + Number(row.meta_recupero || 0), 0);
-    const asignado = tabRows.reduce((acc, row) => acc + Number(row.monto_asignado || 0), 0);
-    const rutsAsignados = tabRows.reduce((acc, row) => acc + Number(row.ruts_asignados || 0), 0);
-    const rutsGestionados = tabRows.reduce((acc, row) => acc + Number(row.ruts_gestionados || 0), 0);
-    const cruceIni = tabRows.reduce((acc, row) => acc + Number(row.cruce_saldo_ini || 0), 0);
-    const cruceCont = tabRows.reduce((acc, row) => acc + Number(row.cruce_saldo_cont || 0), 0);
+    const meta = metaCobrador || tabRowsVisibles.reduce((acc, row) => acc + Number(row.meta_recupero || 0), 0);
+    const asignado = tabRowsVisibles.reduce((acc, row) => acc + Number(row.monto_asignado || 0), 0);
+    const rutsAsignados = tabRowsVisibles.reduce((acc, row) => acc + Number(row.ruts_asignados || 0), 0);
+    const rutsGestionados = tabRowsVisibles.reduce((acc, row) => acc + Number(row.ruts_gestionados || 0), 0);
+    const cruceIni = tabRowsVisibles.reduce((acc, row) => acc + Number(row.cruce_saldo_ini || 0), 0);
+    const cruceCont = tabRowsVisibles.reduce((acc, row) => acc + Number(row.cruce_saldo_cont || 0), 0);
     return {
       ejecutivo: "Total general",
       deuda_total: deuda,
@@ -216,7 +222,7 @@ export default function ItauCastigoPage() {
       meta_recupero: meta,
       cumplimiento: meta ? Math.min(recuperoMeta / meta, 1.3) : 0,
     };
-  }, [tabRows]);
+  }, [tabRows, tabRowsVisibles]);
 
   const generalMetas = useMemo(() => {
     const metas = new Map();
@@ -288,7 +294,7 @@ export default function ItauCastigoPage() {
               </tr>
             </thead>
             <tbody>
-              {phoenixGrupalAlFinal(tabRows).map((row, idx) => (
+              {tabRowsVisibles.map((row, idx) => (
                 <tr key={`itau-general-${row.ejecutivo}-${idx}`}>
                   <td className="pd-cell-ejecutivo">{row.ejecutivo}</td>
                   <td className="pd-num pd-group-start">${formatMoney(row.monto_asignado)}</td>
@@ -301,7 +307,7 @@ export default function ItauCastigoPage() {
                   </td>
                 </tr>
               ))}
-              {!tabRows.length && <EmptyRow colSpan={columnas.length + 2} text={`Sin ejecutivos en ${productoTab} para los filtros seleccionados.`} />}
+              {!tabRowsVisibles.length && <EmptyRow colSpan={columnas.length + 2} text={`Sin ejecutivos en ${productoTab} para los filtros seleccionados.`} />}
               {tabTotal && (
                 <tr className="pd-row-total">
                   <td>{tabTotal.ejecutivo}</td>
@@ -328,7 +334,9 @@ export default function ItauCastigoPage() {
   function renderDetalleConvenios() {
     const mes = formatDate(convenios?.periodo).slice(3);
     const mesSiguiente = formatDate(convenios?.periodo_siguiente).slice(3);
-    const filas = (convenios?.detalle || []).filter((row) => !ejecutivoDetalle || row.ejecutivo === ejecutivoDetalle);
+    const filas = (convenios?.detalle || []).filter(
+      (row) => !isPhoenixOGrupal(row.ejecutivo) && (!ejecutivoDetalle || row.ejecutivo === ejecutivoDetalle)
+    );
     if (conveniosLoading || !convenios) {
       return <LoadingState />;
     }
@@ -373,7 +381,7 @@ export default function ItauCastigoPage() {
   function renderNuevosConvenios() {
     const mes = formatDate(convenios?.periodo).slice(3);
     const mesSiguiente = formatDate(convenios?.periodo_siguiente).slice(3);
-    const filas = convenios?.rows || [];
+    const filas = (convenios?.rows || []).filter((row) => !isPhoenixOGrupal(row.ejecutivo));
     return (
       <>
         {conveniosLoading || !convenios ? (
@@ -409,8 +417,8 @@ export default function ItauCastigoPage() {
                   {filas.length > 0 && (
                     <tr className="pd-row-total">
                       <td>Total general</td>
-                      <td className="pd-num">{convenios.total.nuevos_convenios}</td>
-                      <td className="pd-num">${formatMoney(convenios.total.abono_inicial)}</td>
+                      <td className="pd-num">{filas.reduce((acc, row) => acc + Number(row.nuevos_convenios || 0), 0)}</td>
+                      <td className="pd-num">${formatMoney(filas.reduce((acc, row) => acc + Number(row.abono_inicial || 0), 0))}</td>
                     </tr>
                   )}
                 </tbody>
@@ -446,7 +454,7 @@ export default function ItauCastigoPage() {
           </>
         }
         note={`Base: ${formatDate(metadata.fecha_carga || filters.fecha_carga) || "N/D"} · Mes metas/carterizado: ${formatDate(metadata.periodo) || "N/D"} · Corte cobertura gestión: ${formatDate(metadata.corte_cobertura) || "N/D"}`}>
-        <Field label="Fecha de carga">
+        <Field label="Fecha">
           <select className="form-select" value={filters.fecha_carga} onChange={(e) => onFilter("fecha_carga", e.target.value)}>
             {options.fechas_carga.map((value) => (
               <option key={value} value={value}>
@@ -481,7 +489,7 @@ export default function ItauCastigoPage() {
         ) : productoTab === "Detalle convenios" ? (
           <SectionCard
             title="Detalle de nuevos convenios"
-            actions={<EjecutivoDetalleFilter filas={convenios?.detalle} value={ejecutivoDetalle} onChange={setEjecutivoDetalle} />}
+            actions={<EjecutivoDetalleFilter filas={convenios?.detalle} sinPhoenix value={ejecutivoDetalle} onChange={setEjecutivoDetalle} />}
             exportName={exportFileName("Itau-Castigo", "nuevos-convenios-detalle", filters.fecha_carga)}
             bodyClassName=""
           >

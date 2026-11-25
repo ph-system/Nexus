@@ -4,7 +4,7 @@ import { useAuth } from "../../auth/AuthContext";
 import NegociosCard from "../../components/productividad/NegociosCard";
 import NegociosDetalleCard from "../../components/productividad/NegociosDetalleCard";
 import { EmptyRow, Field, FilterBar, LoadingState, PageHeader, Pagination, SectionCard, Segmented, StatusLegend, ViewTabs, aporteLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
-import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
 import useExcelDownload from "../../hooks/useExcelDownload";
 
 const initialFilters = {
@@ -135,6 +135,8 @@ export default function ScTempranaPage() {
     async function loadFilters() {
       try {
         const data = await fetchScTempranaFilters();
+        // Solo la ultima fecha cargada de cada mes.
+        data.periodos = ultimaDelMes(data.periodos);
         setOptions({
           periodos: data.periodos || [],
           ejecutivos: data.ejecutivos || [],
@@ -301,7 +303,7 @@ export default function ScTempranaPage() {
           </>
         }
       >
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={filters.periodo} onChange={(e) => onChange("periodo", e.target.value)}>
             {options.periodos.map((v) => (
               <option key={v} value={v}>

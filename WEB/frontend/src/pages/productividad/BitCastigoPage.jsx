@@ -282,7 +282,7 @@ export default function BitCastigoPage() {
           </>
         }
       >
-        <Field label="Periodo">
+        <Field label="Fecha">
           <select className="form-select" value={filters.periodo} onChange={(e) => onFilter("periodo", e.target.value)}>
             {options.periodos.map((value) => (
               <option key={value} value={value}>

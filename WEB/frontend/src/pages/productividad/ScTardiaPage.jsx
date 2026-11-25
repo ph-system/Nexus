@@ -4,7 +4,7 @@ import { useAuth } from "../../auth/AuthContext";
 import NegociosCard from "../../components/productividad/NegociosCard";
 import NegociosDetalleCard from "../../components/productividad/NegociosDetalleCard";
 import { EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoLegendItems, cumplimientoStatus, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
-import useDataVersion, { fechaVigente, conCambios } from "../../hooks/useDataVersion";
+import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
 import useExcelDownload from "../../hooks/useExcelDownload";
 
 const initialFilters = {
@@ -142,6 +142,8 @@ export default function ScTardiaPage({ variante = "terreno" }) {
     async function loadFilters() {
       try {
         const data = await fetchFilters("", "", apiBase);
+        // Solo la ultima fecha cargada de cada mes.
+        data.periodos = ultimaDelMes(data.periodos);
         setOptions({
           periodos: data.periodos || [],
           zonas: data.zonas || [],
@@ -426,7 +428,7 @@ export default function ScTardiaPage({ variante = "terreno" }) {
           </>
         }
       >
-        <Field label="Fecha consulta">
+        <Field label="Fecha">
           <select className="form-select" value={filters.periodo} onChange={(e) => onChange("periodo", e.target.value)}>
             {options.periodos.map((value) => <option key={value} value={value}>{value}</option>)}
           </select>

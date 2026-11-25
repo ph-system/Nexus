@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from auth.dependencies import require_module, require_roles
 from excel_export import xlsx_response
+from services.procuradores_diferencias import build_excel as build_excel_diferencias
 from services.procuradores_excel import build_excel
 from services.procuradores_service import get_detalle, get_filter_values, get_general, guardar_logros
 from routers._errores import error_500
@@ -58,6 +59,16 @@ def detalle(periodo: str | None = Query(default=None)) -> dict:
 def export(periodo: str | None = Query(default=None), _user: dict = Depends(require_roles("super_admin"))) -> StreamingResponse:
     try:
         output, filename = build_excel(periodo)
+    except Exception as exc:
+        raise error_500(exc) from exc
+    return xlsx_response(output, filename)
+
+
+# Diferencias PJUD (API de hitos) vs CRM del mes: gestiones del PJUD no ingresadas en el CRM. Solo super admin.
+@router.get("/export/diferencias")
+def export_diferencias(periodo: str | None = Query(default=None), _user: dict = Depends(require_roles("super_admin"))) -> StreamingResponse:
+    try:
+        output, filename = build_excel_diferencias(periodo)
     except Exception as exc:
         raise error_500(exc) from exc
     return xlsx_response(output, filename)

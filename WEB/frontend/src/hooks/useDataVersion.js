@@ -61,6 +61,22 @@ export function fechaVigente(actual, anteriores, nuevas) {
   return actual;
 }
 
+/** Deja una sola fecha por mes, la ultima cargada (mas reciente primero). Acepta 'YYYY-MM-DD' y 'YYYYMMDD'. */
+export function ultimaDelMes(fechas) {
+  const digitos = (valor) => String(valor || "").replace(/\D/g, "");
+  const ordenadas = [...(fechas || [])].filter((valor) => digitos(valor).length >= 8);
+  ordenadas.sort((a, b) => digitos(b).localeCompare(digitos(a)));
+  const meses = new Set();
+  return ordenadas.filter((valor) => {
+    const mes = digitos(valor).slice(0, 6);
+    if (meses.has(mes)) {
+      return false;
+    }
+    meses.add(mes);
+    return true;
+  });
+}
+
 /** Valor elegido si sigue disponible en la nueva lista; si no, el valor por defecto. */
 export function mantenerSiExiste(actual, nuevas, porDefecto = "") {
   return actual && (nuevas || []).includes(actual) ? actual : porDefecto;
