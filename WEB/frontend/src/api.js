@@ -676,6 +676,13 @@ export async function downloadProcuradoresExcel(periodo) {
   );
 }
 
+export async function downloadProcuradoresDiferencias(periodo) {
+  return downloadExcelFile(
+    withQuery(`${API_BASE}/api/procuradores/export/diferencias`, { periodo }),
+    `Gestiones_no_ingresadas_CRM_${periodo || "periodo"}.xlsx`
+  );
+}
+
 export async function downloadBitExcel(periodo) {
   return downloadExcelFile(
     withQuery(`${API_BASE}/api/bit/export`, { periodo }),

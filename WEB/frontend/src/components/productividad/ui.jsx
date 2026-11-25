@@ -210,15 +210,19 @@ export function isPhoenixOGrupal(nombre) {
 
 // Opciones del filtro por ejecutivo de las pestañas Detalle negocios: los ejecutivos de las filas en orden
 // alfabetico y PHOENIX siempre presente, al final (con la escritura que traigan las filas, si la traen).
-export function opcionesEjecutivoDetalle(filas, getNombre = (fila) => fila.ejecutivo) {
+export function opcionesEjecutivoDetalle(filas, getNombre = (fila) => fila.ejecutivo, sinPhoenix = false) {
   const nombres = Array.from(new Set((filas || []).map(getNombre).filter(Boolean)));
   const phoenix = nombres.filter((nombre) => isPhoenixOGrupal(nombre));
   const resto = nombres.filter((nombre) => !isPhoenixOGrupal(nombre)).sort((a, b) => String(a).localeCompare(String(b)));
+  if (sinPhoenix) {
+    return resto;
+  }
   return [...resto, ...(phoenix.length ? phoenix : ["PHOENIX"])];
 }
 
-export function EjecutivoDetalleFilter({ filas, value, onChange, getNombre }) {
-  const opciones = opcionesEjecutivoDetalle(filas, getNombre);
+// sinPhoenix: la pagina no muestra la fila grupal PHOENIX, asi que tampoco se ofrece en el filtro.
+export function EjecutivoDetalleFilter({ filas, value, onChange, getNombre, sinPhoenix = false }) {
+  const opciones = opcionesEjecutivoDetalle(filas, getNombre, sinPhoenix);
   return (
     <div className="pd-negocios-filtros pd-no-export">
       <select className="form-select form-select-sm" value={value} onChange={(e) => onChange(e.target.value)} aria-label="Ejecutivo">

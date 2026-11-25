@@ -127,23 +127,25 @@ def _operacion(op):
 
 def _hoja_detalle(wb, variable: str, filas: list[dict]) -> None:
     ws = wb.create_sheet(ETIQUETAS[variable].upper())
-    ws.append(["GESTION", "MANDANTE", "OP", "USUARIO", "TRIBUNAL", "FECHA GESTIÓN"])
+    # USUARIO = procurador al que se acredita (en SC, segun tribunal); REGISTRADO POR = quien la ingreso al CRM.
+    ws.append(["GESTION", "MANDANTE", "OP", "USUARIO", "REGISTRADO POR", "TRIBUNAL", "FECHA GESTIÓN"])
     for fila in filas:
         ws.append([
             fila["gestion"],
             fila["cartera"],
             _operacion(fila["op"]),
             fila["usuario"],
+            fila["registrado_por"],
             fila["tribunal"],
             datetime.fromisoformat(fila["fecha"]) if fila["fecha"] else None,
         ])
         ws.cell(row=ws.max_row, column=3).number_format = "0"
-        ws.cell(row=ws.max_row, column=6).number_format = "dd-mm-yyyy"
+        ws.cell(row=ws.max_row, column=7).number_format = "dd-mm-yyyy"
     for cell in ws[1]:
         cell.font = NEGRITA
     ws.freeze_panes = "A2"
 
-    for col, width in zip("ABCDEF", (14, 22, 16, 38, 34, 14)):
+    for col, width in zip("ABCDEFG", (14, 22, 16, 38, 38, 34, 14)):
         ws.column_dimensions[col].width = width
 
 

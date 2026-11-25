@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { downloadProcuradoresExcel, fetchProcuradoresDetalle, fetchProcuradoresFilters, fetchProcuradoresGeneral, saveProcuradoresLogros } from "../../api";
+import { downloadProcuradoresDiferencias, downloadProcuradoresExcel, fetchProcuradoresDetalle, fetchProcuradoresFilters, fetchProcuradoresGeneral, saveProcuradoresLogros } from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import { Drawer, EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoClass, cumplimientoLegendItems, exportFileName } from "../../components/productividad/ui";
 import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
@@ -84,6 +84,7 @@ export default function ProcuradoresPage() {
   // Ingresar logros y descargar el Excel completo: solo super admin.
   const esSuperAdmin = user?.role === "super_admin";
   const [descargando, descargar] = useExcelDownload();
+  const [descargandoDif, descargarDif] = useExcelDownload();
   const [periodo, setPeriodo] = useState("");
   const [periodos, setPeriodos] = useState([]);
   const [carteraFiltro, setCarteraFiltro] = useState("");
@@ -199,6 +200,11 @@ export default function ProcuradoresPage() {
     await descargar(() => downloadProcuradoresExcel(periodo), setError);
   }
 
+  // Gestiones que estan en el PJUD (API de hitos) y no se ingresaron en el CRM, y al reves.
+  async function descargarDiferencias() {
+    await descargarDif(() => downloadProcuradoresDiferencias(periodo), setError);
+  }
+
   function renderCartera(item) {
     // Cada cartera muestra solo sus variables (Gestión Judicial es solo de Tanner).
     const columnas = VARIABLES.filter((variable) => item.rows.some((row) => row.variables[variable.key]));
@@ -208,7 +214,7 @@ export default function ProcuradoresPage() {
       <SectionCard
         key={item.cartera}
         title={item.titulo}
-        description={item.aviso || (item.fuente === "api" ? "Gestiones de la API de hitos (fecha del trámite en el PJUD)." : "")}
+        description={item.aviso || (item.fuente === "forum" ? "Gestiones de la plataforma judicial (gestion_causa), por fecha de la gestión." : "")}
         exportName={exportFileName("Procuradores", item.titulo, periodo)}
         bodyClassName=""
         footer={<StatusLegend items={cumplimientoLegendItems} />}
@@ -257,6 +263,7 @@ export default function ProcuradoresPage() {
             <th>Cartera</th>
             <th>Operación</th>
             <th>Usuario</th>
+            <th title="Quien ingresó la gestión al CRM. En Santander Consumer la gestión se acredita según el tribunal.">Registrado por</th>
             <th>Tribunal</th>
             <th>Fecha</th>
           </tr>
@@ -267,11 +274,12 @@ export default function ProcuradoresPage() {
               <td>{row.cartera_titulo}</td>
               <td>{row.op}</td>
               <td className="pd-cell-ejecutivo">{row.usuario}</td>
+              <td>{row.registrado_por}</td>
               <td>{row.tribunal}</td>
               <td>{row.fecha}</td>
             </tr>
           ))}
-          {!detalleFiltrado.length && <EmptyRow colSpan={5} text="No hay gestiones para los filtros seleccionados." />}
+          {!detalleFiltrado.length && <EmptyRow colSpan={6} text="No hay gestiones para los filtros seleccionados." />}
         </tbody>
       </table>
     );
@@ -288,6 +296,9 @@ export default function ProcuradoresPage() {
               <>
                 <button type="button" className="pd-btn pd-btn-secondary" onClick={descargarExcel} disabled={!periodo || descargando}>
                   <i className="bi bi-download" aria-hidden="true" /> {descargando ? "Descargando..." : "Descargar Excel"}
+                </button>
+                <button type="button" className="pd-btn pd-btn-secondary" onClick={descargarDiferencias} disabled={!periodo || descargandoDif}>
+                  <i className="bi bi-file-earmark-diff" aria-hidden="true" /> {descargandoDif ? "Descargando..." : "No ingresadas en CRM"}
                 </button>
                 <button type="button" className="pd-btn pd-btn-secondary" onClick={abrirLogros} disabled={!metasManuales.length}>
                   <i className="bi bi-pencil-square" aria-hidden="true" /> Ingresar logros
