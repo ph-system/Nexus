@@ -398,7 +398,9 @@ def get_dashboard(filters: dict, hoy: date | None = None) -> dict:
     INSERT INTO #cortes (periodo, corte, corte_eq) VALUES {cortes_values};
 
     -- Asignacion final de cada mes con los filtros.
-    SELECT a.periodo, a.mandante, a.cartera, a.tramo, a.rut, CAST(a.saldo_asignado AS float) AS saldo
+    -- op_num: operacion como numero (la asignacion trae ceros a la izquierda y el CRM no).
+    SELECT a.periodo, a.mandante, a.cartera, a.tramo, a.rut, CAST(a.saldo_asignado AS float) AS saldo,
+           TRY_CAST(LTRIM(RTRIM(a.operacion)) AS decimal(20, 0)) AS op_num
     INTO #asig
     FROM dbo.kpi_asignacion a
     INNER JOIN #cortes c ON c.periodo = a.periodo
@@ -526,17 +528,39 @@ def get_dashboard(filters: dict, hoy: date | None = None) -> dict:
     LEFT JOIN {pagos_por_mes("#pagos")} x ON x.periodo = c.periodo
     LEFT JOIN {pagos_por_mes("#pagos_eq")} e ON e.periodo = c.periodo;
 
+    -- Santander: el monto del compromiso es la deuda asignada de las operaciones comprometidas (las que trae
+    -- el CRM en NroOperacion), no el monto que escribe la ejecutiva. Una operacion fuera de la asignacion no suma.
+    SELECT c.id, SUM(a.saldo) AS deuda
+    INTO #comp_deuda_sth
+    FROM dbo.kpi_compromisos c
+    INNER JOIN #cortes ct ON ct.periodo = c.periodo
+    INNER JOIN (
+        SELECT DISTINCT TRY_CAST(f.RutCliente AS bigint) AS rut, f.FechaGestion, f.FechaCompromiso,
+               TRY_CAST(LTRIM(RTRIM(f.NroOperacion)) AS decimal(20, 0)) AS op_num
+        FROM dbo.tmp_FECHA_COMPROMISO_CRM f
+        WHERE f.cartera = 530
+          AND f.FechaGestion >= (SELECT CAST(MIN(periodo) + '-01' AS date) FROM #cortes)
+          AND f.FechaGestion < (SELECT DATEADD(day, 1, MAX(corte)) FROM #cortes)
+    ) f ON f.rut = c.rut AND f.FechaGestion = c.fecha_gestion AND f.FechaCompromiso = c.fecha_compromiso
+    INNER JOIN #asig a
+        ON a.periodo = c.periodo AND a.mandante = N'SANTANDER' AND a.rut = c.rut AND a.op_num = f.op_num
+    WHERE c.crm_cartera = 530
+    GROUP BY c.id;
+
     -- 4) Compromisos generados hasta el corte (cierre y equivalente), por mes y estado, con su monto.
     --    en_mes = vence hasta fin de mes (los pendientes que vencen en el mes forman el tubo).
-    --    El monto es el que trae el CRM (kpi_compromisos.monto_compromiso), sin ajustes.
+    --    Monto: en Santander la deuda de las operaciones comprometidas (#comp_deuda_sth); en el resto el
+    --    que trae el CRM (kpi_compromisos.monto_compromiso), sin ajustes.
     --    Un compromiso por mandante aunque el RUT este en dos carteras que comparten la cartera CRM.
     ;WITH comp AS (
         SELECT DISTINCT c.id, c.periodo, k.mandante, c.crm_cartera, c.rut,
                CAST(c.fecha_gestion AS date) AS f_gest, c.fecha_compromiso, ct.corte, ct.corte_eq,
-               CAST(ISNULL(c.monto_compromiso, 0) AS float) AS monto
+               CASE WHEN k.mandante = N'SANTANDER' THEN ISNULL(d.deuda, 0)
+                    ELSE CAST(ISNULL(c.monto_compromiso, 0) AS float) END AS monto
         FROM dbo.kpi_compromisos c
         INNER JOIN #cortes ct ON ct.periodo = c.periodo
         INNER JOIN dbo.kpi_crm_cartera k ON k.crm_cartera = c.crm_cartera
+        LEFT JOIN #comp_deuda_sth d ON d.id = c.id
         INNER JOIN #asig_rut s
             ON s.periodo = c.periodo AND s.mandante = k.mandante AND s.rut = c.rut
            AND (k.cartera IS NULL OR k.cartera = s.cartera)
