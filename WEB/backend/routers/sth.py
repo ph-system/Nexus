@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 
-from auth.dependencies import require_module, require_roles
+from auth.dependencies import current_user, require_module, require_roles
 from excel_export import xlsx_response
 from schemas import ApiEnvelope
 from services.negocios_service import get_conteo as get_negocios_conteo
@@ -65,10 +65,14 @@ def detalle(
     producto: str | None = Query(default=None),
     ciclo: str | None = Query(default=None),
     contenido: str | None = Query(default=None),
+    ultima_gestion: str | None = Query(default=None),
+    mejor_gestion: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=500),
+    user: dict = Depends(current_user),
 ) -> dict:
     try:
+        # El RUT no se entrega a los ejecutivos.
         return get_operations_detail_view(
             {
                 "periodo": periodo,
@@ -77,9 +81,12 @@ def detalle(
                 "producto": producto,
                 "ciclo": ciclo,
                 "contenido": contenido,
+                "ultima_gestion": ultima_gestion,
+                "mejor_gestion": mejor_gestion,
                 "page": page,
                 "page_size": page_size,
-            }
+            },
+            ver_rut=user.get("role") != "ejecutivo",
         )
     except Exception as exc:
         raise error_500(exc) from exc

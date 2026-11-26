@@ -424,6 +424,115 @@ def get_metas(filters: dict) -> list[dict]:
     return rows
 
 
+# Ultima gestion del RUT en el mes: la mas reciente de la cartera STH en el CRM, de cualquier usuario, sin el
+# discador (sus codigos no son una gestion de la ejecutiva). Se muestra en el detalle y se puede filtrar.
+SIN_GESTION = "SIN GESTION"
+ULTIMA_GESTION_SQL = """
+    SELECT rut, RespuestaGestion, GestionFecha, telefono
+    FROM (
+        SELECT
+            g.rut,
+            g.RespuestaGestion,
+            g.GestionFecha,
+            g.telefono,
+            ROW_NUMBER() OVER (PARTITION BY g.rut ORDER BY g.GestionFecha DESC, g.GestionHora DESC) AS rn
+        FROM dbo.tmp_GEST_CRM g
+        WHERE g.cartera = 530
+          AND g.GestionFecha >= ?
+          AND g.GestionFecha < DATEADD(MONTH, 1, CAST(? AS date))
+          AND g.AccionGestion <> 'Gestion Discador'
+    ) x
+    WHERE rn = 1
+"""
+
+
+def _ultimas_gestiones_mes(periodo: str) -> dict[str, dict]:
+    """Ultima gestion de cada RUT del mes, en cache: es la misma para todas las paginas del detalle."""
+    def cargar() -> dict[str, dict]:
+        return {
+            str(r.get("rut") or "").strip(): {
+                "respuesta": (r.get("RespuestaGestion") or "").strip(),
+                "fecha": str(r.get("GestionFecha") or ""),
+                "telefono": str(r.get("telefono") or "").strip(),
+            }
+            for r in run_query(ULTIMA_GESTION_SQL, (periodo, periodo))
+        }
+    return cached(("sth", "ultimas_gestiones", periodo), cargar)
+
+
+# Mejor gestion del RUT en el mes: contacto titular de mayor prioridad (y la mas reciente dentro de ella).
+PRIORIDAD_MEJOR_GESTION = [
+    "COMPROMISO DE PAGO TELEFONICO",
+    "COMPROMISO HTML",
+    "OFERTA HIPOTECARIA",
+    "OFERTA DERIVACIÓN EN LINEA",
+    "OFERTA CAMPAÑA",
+    "APOYO EN LINEA CAMPAÑA HB",
+    "OFERTA CAMPAÑA WHATSAPP",
+    "POSTERGA FECHA DE PAGO",
+    "SOLICITA RENEGOCIAR",
+    "TRAMITANDO CAMPAÑA RENEGOCIACION",
+    "CLIENTE PAGO O REGULARIZO",
+    "CLIENTE TITULAR CORTA LLAMADO",
+    "RECHAZA PAGAR",
+    "POSTERGAR LLAMADO",
+    "CESANTE",
+    "CIERRE DE PRODUCTO",
+    "DESCONOCE DEUDA",
+    "TÉRMINO DE CONTRATO",
+    "FRAUDE",
+    "ENFERMEDAD GRAVE - PROPIA",
+    "SOBRECARGA FINANCIERA POR IMPREVISTOS MAYORES",
+    "ENFERMEDAD PROPIA O TERCERO",
+    "ENFERMEDAD GRAVE - DE UN FAMILIAR DIRECTO",
+    "EMERGENCIA FAMILIAR RELEVANTE - FALLECIMIENTO",
+    "EMERGENCIA FAMILIAR RELEVANTE - ACCIDENTES",
+    "GASTOS MÉDICOS O URGENCIAS NO CUBIERTAS POR S",
+    "REDUCCIÓN DE JORNADA",
+    "TRAMITANDO SEGURO",
+    "CAÍDA DE COMISIONES",
+    "INUBICABLE",
+]
+_PRIORIDAD_CASES = "\n".join(
+    f"WHEN N'{respuesta.replace("'", "''")}' THEN {posicion}"
+    for posicion, respuesta in enumerate(PRIORIDAD_MEJOR_GESTION, start=1)
+)
+MEJOR_GESTION_SQL = f"""
+    SELECT rut, UsuarioGestion, RespuestaGestion, GestionFecha, telefono
+    FROM (
+        SELECT
+            g.rut,
+            g.UsuarioGestion,
+            g.RespuestaGestion,
+            g.GestionFecha,
+            g.telefono,
+            ROW_NUMBER() OVER (
+                PARTITION BY g.rut
+                ORDER BY
+                    CASE g.RespuestaGestion
+                        {_PRIORIDAD_CASES}
+                        ELSE 999
+                    END,
+                    g.GestionFecha DESC,
+                    g.GestionHora DESC
+            ) AS rn
+        FROM dbo.tmp_GEST_CRM g
+        WHERE g.cartera = 530
+          AND g.GestionFecha >= ?
+          AND g.GestionFecha < DATEADD(MONTH, 1, CAST(? AS date))
+          AND g.AccionGestion = 'CONTACTO TITULAR'
+    ) x
+    WHERE rn = 1
+"""
+
+
+def _mejores_gestiones_mes(periodo: str) -> dict[str, dict]:
+    """Mejor gestion de cada RUT del mes, en cache: es la misma para todas las paginas del detalle."""
+    def cargar() -> dict[str, dict]:
+        return {str(r.get("rut") or "").strip(): r for r in run_query(MEJOR_GESTION_SQL, (periodo, periodo))}
+    return cached(("sth", "mejores_gestiones", periodo), cargar)
+
+
 @cached_view
 def get_filter_values(periodo: str | None = None) -> dict:
     sql_periodos = """
@@ -454,12 +563,26 @@ def get_filter_values(periodo: str | None = None) -> dict:
 
     productos_detalle = sorted({config["producto_cliente"] for config in PRODUCT_CONFIG.values() if config["producto_cliente"]})
 
+    # Valores del filtro "Ultima gestion" del detalle: las ultimas gestiones que hay en el mes.
+    ultimas_gestiones: list[str] = []
+    mejores_gestiones: list[str] = []
+    if periodo:
+        respuestas = {u["respuesta"] for u in _ultimas_gestiones_mes(_period_start(periodo)).values() if u["respuesta"]}
+        ultimas_gestiones = sorted(respuestas) + [SIN_GESTION]
+        mejores = {
+            (m.get("RespuestaGestion") or "").strip()
+            for m in _mejores_gestiones_mes(_period_start(periodo)).values()
+        }
+        mejores_gestiones = sorted(v for v in mejores if v) + [SIN_GESTION]
+
     return {
         "periodos": periodos,
         "ejecutivos": ejecutivos,
         "productos": PRODUCT_ORDER,
         "productos_detalle": productos_detalle,
         "ciclos": list(range(0, 7)),
+        "ultimas_gestiones": ultimas_gestiones,
+        "mejores_gestiones": mejores_gestiones,
     }
 
 
@@ -619,8 +742,11 @@ def get_detail_view(filters: dict) -> list[dict]:
     return result
 
 
-def get_operations_detail_view(filters: dict) -> dict:
+def get_operations_detail_view(filters: dict, ver_rut: bool = False) -> dict:
+    """Detalle por operacion. ver_rut: el RUT solo se entrega a quienes no son ejecutivos."""
     periodo = _period_start(filters.get("periodo"))
+    ultima_gestion = str(filters.get("ultima_gestion") or "").strip()
+    mejor_gestion = str(filters.get("mejor_gestion") or "").strip()
     operacion = str(filters.get("operacion") or "").strip()
     ejecutivo = str(filters.get("ejecutivo") or "").strip()
     producto = str(filters.get("producto") or "").strip()
@@ -647,6 +773,28 @@ def get_operations_detail_view(filters: dict) -> dict:
         join_type = "INNER JOIN"
 
     params.extend([periodo, periodo])
+
+    # Con filtro de ultima o mejor gestion se calculan para todas las operaciones (no solo las de la pagina).
+    # Primero van los parametros de los CTE (en su orden) y despues los del WHERE.
+    gestion_ctes = ""
+    gestion_joins = ""
+    for valor, alias, nombre, sql in (
+        (ultima_gestion, "ug", "ultima", ULTIMA_GESTION_SQL),
+        (mejor_gestion, "mg", "mejor", MEJOR_GESTION_SQL),
+    ):
+        if not valor:
+            continue
+        gestion_ctes += f", {nombre} AS ({sql})"
+        gestion_joins += f"\n    LEFT JOIN {nombre} {alias} ON {alias}.rut = base.rut"
+        params.extend([periodo, periodo])
+    for valor, alias in ((ultima_gestion, "ug"), (mejor_gestion, "mg")):
+        if not valor:
+            continue
+        if valor.upper() == SIN_GESTION:
+            where_clauses.append(f"NULLIF(LTRIM(RTRIM({alias}.RespuestaGestion)), '') IS NULL")
+        else:
+            where_clauses.append(f"LTRIM(RTRIM({alias}.RespuestaGestion)) = ?")
+            params.append(valor)
 
     if ejecutivo.lower() == "grupal":
         where_clauses.append("base.ejecutivo = 'Grupal'")
@@ -696,11 +844,12 @@ def get_operations_detail_view(filters: dict) -> dict:
             WHERE t.fecha_carga >= ?
               AND t.fecha_carga < DATEADD(MONTH, 1, CAST(? AS date))
         )
-    )
+    ){gestion_ctes}
     SELECT
         base.*,
         COUNT_BIG(1) OVER () AS total_count
     FROM base
+    {gestion_joins}
     {extra_where}
     ORDER BY base.ciclo, base.deuda DESC, base.operacion
     OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
@@ -719,80 +868,10 @@ def get_operations_detail_view(filters: dict) -> dict:
             seen_ruts.add(key)
             unique_ruts.append(rut)
 
-    management_by_rut: dict[str, dict] = {}
     commitment_by_rut: dict[str, dict] = {}
 
     if unique_ruts:
         rut_marks = ",".join("?" for _ in unique_ruts)
-        response_priority = [
-            "COMPROMISO DE PAGO TELEFONICO",
-            "COMPROMISO HTML",
-            "OFERTA HIPOTECARIA",
-            "OFERTA DERIVACIÓN EN LINEA",
-            "OFERTA CAMPAÑA",
-            "APOYO EN LINEA CAMPAÑA HB",
-            "OFERTA CAMPAÑA WHATSAPP",
-            "POSTERGA FECHA DE PAGO",
-            "SOLICITA RENEGOCIAR",
-            "TRAMITANDO CAMPAÑA RENEGOCIACION",
-            "CLIENTE PAGO O REGULARIZO",
-            "CLIENTE TITULAR CORTA LLAMADO",
-            "RECHAZA PAGAR",
-            "POSTERGAR LLAMADO",
-            "CESANTE",
-            "CIERRE DE PRODUCTO",
-            "DESCONOCE DEUDA",
-            "TÉRMINO DE CONTRATO",
-            "FRAUDE",
-            "ENFERMEDAD GRAVE - PROPIA",
-            "SOBRECARGA FINANCIERA POR IMPREVISTOS MAYORES",
-            "ENFERMEDAD PROPIA O TERCERO",
-            "ENFERMEDAD GRAVE - DE UN FAMILIAR DIRECTO",
-            "EMERGENCIA FAMILIAR RELEVANTE - FALLECIMIENTO",
-            "EMERGENCIA FAMILIAR RELEVANTE - ACCIDENTES",
-            "GASTOS MÉDICOS O URGENCIAS NO CUBIERTAS POR S",
-            "REDUCCIÓN DE JORNADA",
-            "TRAMITANDO SEGURO",
-            "CAÍDA DE COMISIONES",
-            "INUBICABLE",
-        ]
-        priority_cases = "\n".join(
-            f"WHEN N'{response.replace("'", "''")}' THEN {position}"
-            for position, response in enumerate(response_priority, start=1)
-        )
-
-        management_sql = f"""
-        WITH ranked AS (
-            SELECT
-                g.rut,
-                g.UsuarioGestion,
-                g.RespuestaGestion,
-                g.GestionFecha,
-                g.telefono,
-                ROW_NUMBER() OVER (
-                    PARTITION BY g.rut
-                    ORDER BY
-                        CASE g.RespuestaGestion
-                            {priority_cases}
-                            ELSE 999
-                        END,
-                        g.GestionFecha DESC,
-                        g.GestionHora DESC
-                ) AS rn
-            FROM dbo.tmp_GEST_CRM g
-            WHERE g.cartera = 530
-              AND g.GestionFecha >= ?
-              AND g.GestionFecha < DATEADD(MONTH, 1, CAST(? AS date))
-              AND g.AccionGestion = 'CONTACTO TITULAR'
-              AND g.rut IN ({rut_marks})
-        )
-        SELECT rut, UsuarioGestion, RespuestaGestion, GestionFecha, telefono
-        FROM ranked
-        WHERE rn = 1
-        """
-        for row in run_query(management_sql, tuple([periodo, periodo, *unique_ruts])):
-            management_by_rut[str(row.get("rut") or "").strip()] = row
-
         commitment_sql = f"""
         WITH ranked AS (
             SELECT
@@ -815,14 +894,18 @@ def get_operations_detail_view(filters: dict) -> dict:
         for row in run_query(commitment_sql, tuple([periodo, periodo, *unique_ruts])):
             commitment_by_rut[str(row.get("RutCliente") or "").strip()] = row
 
+    ultimas_mes = _ultimas_gestiones_mes(periodo) if page_rows else {}
+    mejores_mes = _mejores_gestiones_mes(periodo) if page_rows else {}
     rows = []
     for row in page_rows:
         rut_key = str(row.get("rut") or "").strip()
-        management = management_by_rut.get(rut_key, {})
+        management = mejores_mes.get(rut_key, {})
         commitment = commitment_by_rut.get(rut_key, {})
+        ultima = ultimas_mes.get(rut_key, {})
         rows.append(
             {
                 "periodo": periodo,
+                **({"rut": rut_key} if ver_rut else {}),
                 "ejecutivo": row.get("ejecutivo") or "Grupal",
                 "operacion": row.get("operacion"),
                 "contenido": int(row.get("contenido") or 0),
@@ -834,6 +917,9 @@ def get_operations_detail_view(filters: dict) -> dict:
                 "gestion_fecha": str(management.get("GestionFecha") or ""),
                 "telefono_gestion": management.get("telefono") or "",
                 "fecha_compromiso": str(commitment.get("FechaCompromiso") or ""),
+                "ultima_gestion": ultima.get("respuesta") or "",
+                "ultima_gestion_fecha": ultima.get("fecha") or "",
+                "ultima_gestion_telefono": ultima.get("telefono") or "",
             }
         )
 

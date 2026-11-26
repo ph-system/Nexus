@@ -17,6 +17,8 @@ const initialOperationsFilters = {
   producto: "",
   ciclo: "",
   contenido: "",
+  ultima_gestion: "",
+  mejor_gestion: "",
 };
 
 const productLabel = {
@@ -54,8 +56,21 @@ function formatMM(value) {
   return formatMoney(Number(value || 0) / 1000000);
 }
 
-function yesNo(value) {
-  return Number(value || 0) === 1 ? "Si" : "No";
+// Fecha ISO (yyyy-mm-dd) como dd-mm-yyyy; vacia se muestra como guion suave.
+function formatFecha(value) {
+  const texto = String(value || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(texto)) {
+    return <span className="pd-cell-muted">—</span>;
+  }
+  return `${texto.slice(8, 10)}-${texto.slice(5, 7)}-${texto.slice(0, 4)}`;
+}
+
+function textoOGuion(value) {
+  return value ? value : <span className="pd-cell-muted">—</span>;
+}
+
+function gestionOSin(value) {
+  return value ? value : <span className="pd-cell-muted">Sin gestión</span>;
 }
 
 // El periodo se muestra como yyyy-mm; el valor que va al backend no cambia.
@@ -69,7 +84,7 @@ export default function SthPage() {
   const [filters, setFilters] = useState(initialFilters);
   const [operationsFilters, setOperationsFilters] = useState(initialOperationsFilters);
   const [operationSearch, setOperationSearch] = useState("");
-  const [options, setOptions] = useState({ periodos: [], ejecutivos: [], productos_detalle: [], ciclos: [] });
+  const [options, setOptions] = useState({ periodos: [], ejecutivos: [], productos_detalle: [], ciclos: [], ultimas_gestiones: [], mejores_gestiones: [] });
   const [generalRows, setGeneralRows] = useState([]);
   const [detailBlocks, setDetailBlocks] = useState([]);
   const [operationsRows, setOperationsRows] = useState([]);
@@ -82,6 +97,8 @@ export default function SthPage() {
   const [metas, setMetas] = useState([]);
   const { user } = useAuth();
   const esSuperAdmin = user?.role === "super_admin";
+  // El RUT del detalle no se muestra a los ejecutivos (el backend tampoco lo envia).
+  const verRut = user?.role !== "ejecutivo";
   const [descargando, descargar] = useExcelDownload();
 
   // Excel con los cumplimientos y el detalle de lo medible, solo para super admin.
@@ -115,8 +132,16 @@ export default function SthPage() {
     fetchSthFilters(filters.periodo)
       .then((data) => {
         const disponibles = data.ejecutivos || [];
-        setOptions((prev) => ({ ...prev, ejecutivos: disponibles }));
+        const ultimas = data.ultimas_gestiones || [];
+        const mejores = data.mejores_gestiones || [];
+        setOptions((prev) => ({ ...prev, ejecutivos: disponibles, ultimas_gestiones: ultimas, mejores_gestiones: mejores }));
         setFilters((prev) => (prev.ejecutivo && !disponibles.includes(prev.ejecutivo) ? { ...prev, ejecutivo: "" } : prev));
+        setOperationsFilters((prev) => {
+          const cambios = {};
+          if (prev.ultima_gestion && !ultimas.includes(prev.ultima_gestion)) cambios.ultima_gestion = "";
+          if (prev.mejor_gestion && !mejores.includes(prev.mejor_gestion)) cambios.mejor_gestion = "";
+          return Object.keys(cambios).length ? { ...prev, ...cambios } : prev;
+        });
       })
       .catch((err) => setError(err.message));
   }, [filters.periodo, dataVersion]);
@@ -323,18 +348,20 @@ export default function SthPage() {
                 <option value="0">No</option>
               </select>
             </Field>
-            <Field label="Filas">
-              <select
-                className="form-select"
-                value={operationsPageSize}
-                onChange={(e) => {
-                  setOperationsPageSize(Number(e.target.value));
-                  setOperationsPage(1);
-                }}
-              >
-                <option value={100}>100</option>
-                <option value={250}>250</option>
-                <option value={500}>500</option>
+            <Field label="Mejor gestión">
+              <select className="form-select" value={operationsFilters.mejor_gestion} onChange={(e) => onOperationsChange("mejor_gestion", e.target.value)}>
+                <option value="">Todas</option>
+                {options.mejores_gestiones.map((v) => (
+                  <option key={v} value={v}>{v}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Última gestión">
+              <select className="form-select" value={operationsFilters.ultima_gestion} onChange={(e) => onOperationsChange("ultima_gestion", e.target.value)}>
+                <option value="">Todas</option>
+                {options.ultimas_gestiones.map((v) => (
+                  <option key={v} value={v}>{v}</option>
+                ))}
               </select>
             </Field>
           </>
@@ -368,7 +395,27 @@ export default function SthPage() {
           footer={
             loading ? null : view === "detalle" ? (
               <Pagination
-                summary={`Mostrando ${operationsFrom}-${operationsTo} de ${operationsTotal} operaciones. Página ${operationsPage} de ${operationsTotalPages}.`}
+                summary={
+                  <span className="d-inline-flex align-items-center gap-3 flex-wrap">
+                    <span>{`Mostrando ${operationsFrom}-${operationsTo} de ${operationsTotal} operaciones. Página ${operationsPage} de ${operationsTotalPages}.`}</span>
+                    {/* Filas por pagina junto a la paginacion, donde se usa. */}
+                    <label className="d-inline-flex align-items-center gap-2 mb-0">
+                      <span className="pd-label">Filas por página</span>
+                      <select
+                        className="form-select form-select-sm w-auto"
+                        value={operationsPageSize}
+                        onChange={(e) => {
+                          setOperationsPageSize(Number(e.target.value));
+                          setOperationsPage(1);
+                        }}
+                      >
+                        <option value={100}>100</option>
+                        <option value={250}>250</option>
+                        <option value={500}>500</option>
+                      </select>
+                    </label>
+                  </span>
+                }
                 onPrev={() => setOperationsPage((prev) => Math.max(1, prev - 1))}
                 onNext={() => setOperationsPage((prev) => Math.min(operationsTotalPages, prev + 1))}
                 prevDisabled={operationsPage <= 1 || loading}
@@ -510,39 +557,56 @@ export default function SthPage() {
             </div>
           ) : (
             <div className="pd-table-scroll">
-              <table className="pd-table pd-table-compact">
+              <table className="pd-table pd-table-compact pd-table-detalle-sth">
                 <thead>
                   <tr>
-                    <th>Ejecutivo</th>
-                    <th>Operación</th>
-                    <th>Contenido</th>
-                    <th>Ciclo</th>
-                    <th className="pd-num">Deuda</th>
-                    <th>Producto</th>
-                    <th>Usuario Gestión</th>
-                    <th>Mejor Gestión</th>
-                    <th>Fecha Gestión</th>
-                    <th>Teléfono</th>
-                    <th>Fecha Compromiso</th>
+                    <th rowSpan={2}>Ejecutivo</th>
+                    <th colSpan={verRut ? 6 : 5} className="pd-th-group-1 pd-group-start">Operación</th>
+                    <th colSpan={5} className="pd-th-group-2 pd-group-start">Mejor gestión</th>
+                    <th colSpan={3} className="pd-th-group-1 pd-group-start">Última gestión</th>
+                  </tr>
+                  <tr>
+                    {verRut && <th className="pd-th-sub-1 pd-group-start">RUT</th>}
+                    <th className={`pd-th-sub-1${verRut ? "" : " pd-group-start"}`}>Operación</th>
+                    <th className="pd-th-sub-1">Producto</th>
+                    <th className="pd-th-sub-1">Ciclo</th>
+                    <th className="pd-num pd-th-sub-1">Deuda</th>
+                    <th className="pd-th-sub-1">Contenido</th>
+                    <th className="pd-th-sub-2 pd-group-start">Respuesta</th>
+                    <th className="pd-th-sub-2">Usuario</th>
+                    <th className="pd-th-sub-2">Fecha</th>
+                    <th className="pd-th-sub-2">Teléfono</th>
+                    <th className="pd-th-sub-2">Compromiso</th>
+                    <th className="pd-th-sub-1 pd-group-start">Respuesta</th>
+                    <th className="pd-th-sub-1">Fecha</th>
+                    <th className="pd-th-sub-1">Teléfono</th>
                   </tr>
                 </thead>
                 <tbody>
                   {operationsRows.map((row, idx) => (
                     <tr key={`${row.operacion}-${idx}`}>
                       <td className="pd-cell-ejecutivo">{row.ejecutivo}</td>
-                      <td>{row.operacion}</td>
-                      <td>{yesNo(row.contenido)}</td>
-                      <td>{row.ciclo ?? "-"}</td>
+                      {verRut && <td className="pd-group-start">{textoOGuion(row.rut)}</td>}
+                      <td className={verRut ? "" : "pd-group-start"}>{row.operacion}</td>
+                      <td>{textoOGuion(row.producto)}</td>
+                      <td>{row.ciclo ?? <span className="pd-cell-muted">—</span>}</td>
                       <td className="pd-num">${formatMoney(row.deuda)}</td>
-                      <td>{row.producto || "-"}</td>
-                      <td>{row.usuario_gestion || "SIN GESTION"}</td>
-                      <td>{row.mejor_gestion || "-"}</td>
-                      <td>{String(row.gestion_fecha || "").slice(0, 10) || "-"}</td>
-                      <td>{row.telefono_gestion || "-"}</td>
-                      <td>{String(row.fecha_compromiso || "").slice(0, 10) || "-"}</td>
+                      <td>
+                        <span className={`pd-status ${Number(row.contenido || 0) === 1 ? "pd-status-success" : "pd-status-neutral"}`}>
+                          {Number(row.contenido || 0) === 1 ? "Sí" : "No"}
+                        </span>
+                      </td>
+                      <td className="pd-group-start pd-cell-gestion">{gestionOSin(row.mejor_gestion)}</td>
+                      <td>{textoOGuion(row.usuario_gestion)}</td>
+                      <td>{formatFecha(row.gestion_fecha)}</td>
+                      <td>{textoOGuion(row.telefono_gestion)}</td>
+                      <td>{formatFecha(row.fecha_compromiso)}</td>
+                      <td className="pd-group-start pd-cell-gestion">{gestionOSin(row.ultima_gestion)}</td>
+                      <td>{formatFecha(row.ultima_gestion_fecha)}</td>
+                      <td>{textoOGuion(row.ultima_gestion_telefono)}</td>
                     </tr>
                   ))}
-                  {!operationsRows.length && <EmptyRow colSpan={11} />}
+                  {!operationsRows.length && <EmptyRow colSpan={verRut ? 15 : 14} />}
                 </tbody>
               </table>
             </div>

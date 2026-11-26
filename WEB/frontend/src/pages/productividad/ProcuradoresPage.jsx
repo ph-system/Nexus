@@ -263,7 +263,6 @@ export default function ProcuradoresPage() {
             <th>Cartera</th>
             <th>Operación</th>
             <th>Usuario</th>
-            <th title="Quien ingresó la gestión al CRM. En Santander Consumer la gestión se acredita según el tribunal.">Registrado por</th>
             <th>Tribunal</th>
             <th>Fecha</th>
           </tr>
@@ -274,12 +273,11 @@ export default function ProcuradoresPage() {
               <td>{row.cartera_titulo}</td>
               <td>{row.op}</td>
               <td className="pd-cell-ejecutivo">{row.usuario}</td>
-              <td>{row.registrado_por}</td>
               <td>{row.tribunal}</td>
               <td>{row.fecha}</td>
             </tr>
           ))}
-          {!detalleFiltrado.length && <EmptyRow colSpan={6} text="No hay gestiones para los filtros seleccionados." />}
+          {!detalleFiltrado.length && <EmptyRow colSpan={5} text="No hay gestiones para los filtros seleccionados." />}
         </tbody>
       </table>
     );
