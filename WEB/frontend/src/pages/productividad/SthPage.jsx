@@ -65,6 +65,49 @@ function formatFecha(value) {
   return `${texto.slice(8, 10)}-${texto.slice(5, 7)}-${texto.slice(0, 4)}`;
 }
 
+// Fecha ISO como dd-mm-yyyy en texto plano (para copiar a Excel); vacia queda vacia.
+function fechaPlana(value) {
+  const texto = String(value || "").slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(texto) ? `${texto.slice(8, 10)}-${texto.slice(5, 7)}-${texto.slice(0, 4)}` : "";
+}
+
+function escaparHtml(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+// Copia filas al portapapeles como tabla plana: un encabezado, sin colores ni celdas combinadas.
+// Excel toma la version HTML; las columnas "texto" van con formato texto para que la operacion
+// y los telefonos no se pasen a notacion cientifica. El texto con tabulaciones queda de respaldo.
+async function copiarTablaPlana(columnas, filas) {
+  const valores = filas.map((fila) => columnas.map((col) => String(col.valor(fila) ?? "")));
+  const tsv = [columnas.map((col) => col.titulo), ...valores].map((linea) => linea.join("\t")).join("\r\n");
+  const html =
+    "<table><thead><tr>" +
+    columnas.map((col) => `<th>${escaparHtml(col.titulo)}</th>`).join("") +
+    "</tr></thead><tbody>" +
+    valores
+      .map(
+        (linea) =>
+          "<tr>" +
+          linea
+            .map((valor, idx) => (columnas[idx].texto ? `<td style="mso-number-format:'\\@'">${escaparHtml(valor)}</td>` : `<td>${escaparHtml(valor)}</td>`))
+            .join("") +
+          "</tr>"
+      )
+      .join("") +
+    "</tbody></table>";
+  if (window.ClipboardItem && navigator.clipboard?.write) {
+    await navigator.clipboard.write([
+      new window.ClipboardItem({
+        "text/html": new Blob([html], { type: "text/html" }),
+        "text/plain": new Blob([tsv], { type: "text/plain" }),
+      }),
+    ]);
+  } else {
+    await navigator.clipboard.writeText(tsv);
+  }
+}
+
 function textoOGuion(value) {
   return value ? value : <span className="pd-cell-muted">—</span>;
 }
@@ -99,6 +142,35 @@ export default function SthPage() {
   const esSuperAdmin = user?.role === "super_admin";
   // El RUT del detalle no se muestra a los ejecutivos (el backend tampoco lo envia).
   const verRut = user?.role !== "ejecutivo";
+  const [copiado, setCopiado] = useState(false);
+
+  // Copia la pagina del detalle que se esta viendo, plana, para pegar en Excel.
+  async function copiarDetalle() {
+    const columnas = [
+      { titulo: "Ejecutivo", valor: (r) => r.ejecutivo },
+      ...(verRut ? [{ titulo: "RUT", valor: (r) => r.rut, texto: true }] : []),
+      { titulo: "Operación", valor: (r) => r.operacion, texto: true },
+      { titulo: "Producto", valor: (r) => r.producto },
+      { titulo: "Ciclo", valor: (r) => r.ciclo },
+      { titulo: "Deuda", valor: (r) => Math.round(Number(r.deuda || 0)) },
+      { titulo: "Contenido", valor: (r) => (Number(r.contenido || 0) === 1 ? "Sí" : "No") },
+      { titulo: "Mejor gestión", valor: (r) => r.mejor_gestion || "SIN GESTION" },
+      { titulo: "Usuario mejor gestión", valor: (r) => r.usuario_gestion },
+      { titulo: "Fecha mejor gestión", valor: (r) => fechaPlana(r.gestion_fecha) },
+      { titulo: "Teléfono mejor gestión", valor: (r) => r.telefono_gestion, texto: true },
+      { titulo: "Fecha compromiso", valor: (r) => fechaPlana(r.fecha_compromiso) },
+      { titulo: "Última gestión", valor: (r) => r.ultima_gestion || "SIN GESTION" },
+      { titulo: "Fecha última gestión", valor: (r) => fechaPlana(r.ultima_gestion_fecha) },
+      { titulo: "Teléfono última gestión", valor: (r) => r.ultima_gestion_telefono, texto: true },
+    ];
+    try {
+      await copiarTablaPlana(columnas, operationsRows);
+      setCopiado(true);
+      window.setTimeout(() => setCopiado(false), 2000);
+    } catch (err) {
+      setError("No se pudo copiar la tabla.");
+    }
+  }
   const [descargando, descargar] = useExcelDownload();
 
   // Excel con los cumplimientos y el detalle de lo medible, solo para super admin.
@@ -391,6 +463,14 @@ export default function SthPage() {
         ) : (
         <SectionCard
           exportName={exportFileName("STH", view, formatPeriodo(filters.periodo))}
+          actions={
+            // Copiar para Excel: para todos menos ejecutivos (igual que el RUT).
+            view === "detalle" && verRut ? (
+              <button type="button" className="pd-btn pd-btn-ghost pd-btn-sm" onClick={copiarDetalle} disabled={loading || !operationsRows.length}>
+                <i className={`bi ${copiado ? "bi-check2" : "bi-table"}`} aria-hidden="true" /> {copiado ? "Copiado" : "Copiar para Excel"}
+              </button>
+            ) : null
+          }
           bodyClassName=""
           footer={
             loading ? null : view === "detalle" ? (
