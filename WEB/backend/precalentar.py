@@ -20,6 +20,7 @@ import cache
 logger = logging.getLogger("uvicorn.error")
 
 # (servicio, funcion de filtros, nombre del filtro de fecha, vistas de la pagina)
+# Procuradores no va: muestra siempre las gestiones al dia (sin cache), precalentarlo no sirve.
 MODULOS = [
     ("sc_tardia", "get_filter_values", "periodo", ["get_general_view", "get_cycle_view", "get_metas"]),
     ("sc_temprana", "get_filter_values", "periodo", ["get_cycle_view"]),
@@ -31,7 +32,6 @@ MODULOS = [
     ("bit", "get_filter_values", "periodo", ["get_general", "get_tramos", "get_negocios"]),
     ("la_araucana", "get_filtros", "periodo", ["get_resumen", "get_negocios"]),
     ("bit_castigo", "get_filter_values", "periodo", ["get_general"]),
-    ("procuradores", "get_filter_values", "periodo", ["get_general"]),
 ]
 
 # Se recarga un minuto antes de que venza lo guardado.

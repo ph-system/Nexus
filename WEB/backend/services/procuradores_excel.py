@@ -1,6 +1,7 @@
 """Excel de procuradores con el formato de la planilla del concurso (CONCURSO PROCURADORES).
 
-Hoja CUMPLIMIENTOS: resumen con el % final por procurador y, debajo, una tabla por cartera con META, AVANCE
+Hoja CUMPLIMIENTOS: resumen con el %CUMPL de cada gestion y el %CUMPL FINAL por procurador (fila total =
+promedio) y, debajo, una tabla por cartera con META, AVANCE
 y %CUMPL de cada variable. Los % son formulas, asi que se puede corregir un avance a mano en el Excel.
 Luego una hoja por gestion del CRM con su detalle.
 """
@@ -28,6 +29,14 @@ TITULOS = {
     "recupero": "RECUP. CASTIGO",
     "gestion_judicial": "GESTION JUDICIAL",
 }
+RESUMEN = {
+    "notificaciones": "NOTIF.",
+    "embargos": "EMBARGOS",
+    "oficios": "OFICIOS",
+    "incautaciones": "INCAUT.",
+    "recupero": "RECUPERO",
+    "gestion_judicial": "GEST. JUD",
+}
 # Recupero va en MM$ y gestion judicial en %, como en la planilla.
 FORMATOS = {"recupero": MONEDA, "gestion_judicial": 'General"%"'}
 HOJAS_DETALLE = ("notificaciones", "embargos", "oficios", "incautaciones")
@@ -47,7 +56,7 @@ def _bloques(cartera: dict) -> list[dict]:
     return [{"pesos": dict(firma), "filas": filas} for firma, filas in grupos.items()]
 
 
-def _tabla(ws, top: int, cartera: dict, bloque: dict, terminos: dict) -> int:
+def _tabla(ws, top: int, cartera: dict, bloque: dict, terminos: dict, pcts: dict) -> int:
     """Escribe una tabla de cartera desde la fila top. Devuelve su ultima fila."""
     filas = bloque["filas"]
     n = len(filas)
@@ -81,6 +90,7 @@ def _tabla(ws, top: int, cartera: dict, bloque: dict, terminos: dict) -> int:
                 _celda(ws, r, c + 2, formula, font=NEGRITA, fmt=PCT, hasta_fila=hasta)
             pct_ref = f"{_col(c + 2)}{datos if grupal else r}"
             terminos[(cartera["cartera"], fila["ejecutivo"])].append(f"{pct_ref}*{peso_ref}")
+            pcts[(cartera["cartera"], fila["ejecutivo"])][variable] = pct_ref
         ws.conditional_formatting.add(f"{_col(c + 2)}{datos}:{_col(c + 2)}{ultima}", _semaforo())
     return ultima
 
@@ -89,35 +99,59 @@ def _hoja_cumplimientos(ws, general: dict) -> None:
     ws.title = "CUMPLIMIENTOS"
     ws.sheet_view.showGridLines = False
     carteras = [c for c in general["carteras"] if c["rows"]]
-    terminos = {(c["cartera"], f["ejecutivo"]): [] for c in carteras for f in c["rows"]}
+    claves = [(c["cartera"], f["ejecutivo"]) for c in carteras for f in c["rows"]]
+    terminos = {k: [] for k in claves}
+    pcts = {k: {} for k in claves}  # (cartera, procurador) -> variable -> celda %CUMPL
 
-    # Tablas por cartera, debajo del resumen.
-    fila = 2 + len(terminos) + 4
+    # Tablas por cartera, debajo del resumen (encabezado + procuradores + fila total).
+    fila = 2 + len(claves) + 1 + 4
     for cartera in carteras:
         for bloque in _bloques(cartera):
             if bloque["pesos"]:
-                fila = _tabla(ws, fila, cartera, bloque, terminos) + 2
+                fila = _tabla(ws, fila, cartera, bloque, terminos, pcts) + 2
         fila += 1
 
-    # Resumen: % final = suma de %CUMPL x peso de cada procurador.
-    _celda(ws, 2, 3, "PROCURADOR", font=BLANCA, fill=AZUL, hasta_col=4)
-    _celda(ws, 2, 5, "% CUMPLIMIENTO FINAL", font=BLANCA, fill=AZUL, hasta_col=6)
+    # Resumen: %CUMPL de cada gestion y cumplimiento total (suma de %CUMPL x peso) por procurador.
+    # Gestion sin meta para el procurador = N/A. Solo la institucion va en celda combinada (los % no, para no confundir).
+    variables = [v for v in ORDEN if any(v in p for p in pcts.values())]
+    col_total = 4 + len(variables)
+    _celda(ws, 2, 2, "INSTITUCIÓN", font=BLANCA, fill=AZUL)
+    _celda(ws, 2, 3, "PROCURADOR", font=BLANCA, fill=AZUL)
+    for i, variable in enumerate(variables):
+        _celda(ws, 2, 4 + i, f"{RESUMEN[variable]} %CUMPL", font=BLANCA, fill=AZUL)
+    _celda(ws, 2, col_total, "%CUMPL FINAL", font=BLANCA, fill=AZUL)
+
     r = 3
+    promedios = {c: [] for c in range(4, col_total + 1)}  # celda de cada procurador con dato, para la fila total
     for cartera in carteras:
-        _celda(ws, r, 2, cartera["cartera"], hasta_fila=r + len(cartera["rows"]) - 1)
-        for f in cartera["rows"]:
-            formula = "=" + ("+".join(terminos[(cartera["cartera"], f["ejecutivo"])]) or "0")
-            _celda(ws, r, 3, f["ejecutivo"], font=NEGRITA, hasta_col=4)
-            _celda(ws, r, 5, formula, font=NEGRITA, fmt=PCT, hasta_col=6)
-            r += 1
+        filas = cartera["rows"]
+        _celda(ws, r, 2, cartera["cartera"], hasta_fila=r + len(filas) - 1)
+        for k, f in enumerate(filas):
+            _celda(ws, r + k, 3, f["ejecutivo"], font=NEGRITA)
+        for k, f in enumerate(filas):
+            clave = (cartera["cartera"], f["ejecutivo"])
+            refs = [pcts[clave].get(v) for v in variables]
+            valores = ["=" + ref if ref else "N/A" for ref in refs] + ["=" + ("+".join(terminos[clave]) or "0")]
+            for i, formula in enumerate(valores):
+                c = 4 + i
+                _celda(ws, r + k, c, formula, font=NEGRITA if c == col_total else None, fmt=PCT)
+                if formula != "N/A":
+                    promedios[c].append(f"{_col(c)}{r + k}")
+        r += len(filas)
+
+    # Fila total: promedio simple de los procuradores con dato.
+    _celda(ws, r, 2, "TOTAL", font=BLANCA, fill=AZUL, hasta_col=3)
+    for c, refs in promedios.items():
+        formula = f"=AVERAGE({','.join(refs)})" if refs else "N/A"
+        _celda(ws, r, c, formula, font=BLANCA, fill=AZUL, fmt=PCT)
     if r > 3:
-        ws.conditional_formatting.add(f"E3:E{r - 1}", _semaforo())
+        ws.conditional_formatting.add(f"D3:{_col(col_total)}{r - 1}", _semaforo())
 
     ws.column_dimensions["A"].width = 4.5
-    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["B"].width = 22
     ws.column_dimensions["C"].width = 30
-    for c in range(4, 4 + 3 * len(ORDEN)):
-        ws.column_dimensions[_col(c)].width = 12
+    for c in range(4, max(4 + 3 * len(ORDEN), col_total + 1)):
+        ws.column_dimensions[_col(c)].width = 13
 
 
 def _operacion(op):
