@@ -138,6 +138,132 @@ def _grupal_members(periodo: str) -> dict[str, list[str]]:
     return members
 
 
+def _vigencias(periodo: str) -> dict[tuple[str, str], dict]:
+    """Asignaciones del periodo con cambio a mitad de mes (desde/hasta/cartera_de en dbo.sth_ejecutivos_ciclo).
+
+    {(ejecutivo en minusculas, producto): {"peso", "dias", "desde", "hasta", "cartera_de", "ciclos"}}. peso = dias
+    vigentes / dias del mes. Solo vienen las filas con vigencia o cartera_de: el resto pesa 1 (todo el mes).
+    """
+    def cargar() -> dict:
+        sql = """
+        SELECT
+            LTRIM(RTRIM(ejecutivo)) AS ejecutivo,
+            LOWER(LTRIM(RTRIM(producto))) AS producto,
+            ciclo,
+            CONVERT(char(10), CASE WHEN desde > CAST(? AS date) THEN desde ELSE CAST(? AS date) END, 126) AS desde,
+            CONVERT(char(10), CASE WHEN hasta < EOMONTH(?) THEN hasta ELSE EOMONTH(?) END, 126) AS hasta,
+            DAY(EOMONTH(?)) AS dias_mes,
+            NULLIF(LTRIM(RTRIM(cartera_de)), '') AS cartera_de
+        FROM dbo.sth_ejecutivos_ciclo
+        WHERE periodo = ?
+          AND activo = 1
+          AND (desde IS NOT NULL OR hasta IS NOT NULL OR NULLIF(LTRIM(RTRIM(cartera_de)), '') IS NOT NULL)
+        """
+        result: dict[tuple[str, str], dict] = {}
+        for r in run_query(sql, (periodo,) * 6):
+            desde, hasta = date.fromisoformat(r["desde"]), date.fromisoformat(r["hasta"])
+            dias = max(0, (hasta - desde).days + 1)
+            item = result.setdefault(
+                (r["ejecutivo"].lower(), r["producto"]),
+                {
+                    "ejecutivo": r["ejecutivo"],
+                    "producto": r["producto"],
+                    "dias": dias,
+                    "peso": dias / int(r["dias_mes"]),
+                    "desde": r["desde"],
+                    "hasta": r["hasta"],
+                    "cartera_de": r.get("cartera_de"),
+                    "ciclos": set(),
+                },
+            )
+            item["ciclos"].add(int(r["ciclo"]))
+        return result
+    return cached(("sth", "vigencias", periodo), cargar)
+
+
+def _producto_de(producto_cliente, empresa) -> str | None:
+    """Producto de PRODUCT_CONFIG de una operacion del bench (SQL Server compara sin mayusculas ni espacios finales)."""
+    norm = lambda value: str(value or "").strip().upper()
+    return next(
+        (key for key, cfg in PRODUCT_CONFIG.items()
+         if key != "multiproducto" and norm(cfg["producto_cliente"]) == norm(producto_cliente) and norm(cfg["empresa"]) == norm(empresa)),
+        None,
+    )
+
+
+def _fotos_operaciones(periodo: str) -> list[dict]:
+    """Operaciones de dbo.sth_bench_foto del periodo: lo que tenia un ejecutivo antes de un cambio a mitad de mes
+    (el bench STH se pisa cada dia). Se cargan con ETL/cargar_foto_sth.py."""
+    def cargar() -> list[dict]:
+        sql = """
+        IF OBJECT_ID('dbo.sth_bench_foto', 'U') IS NOT NULL
+            SELECT
+                LTRIM(RTRIM(ejecutivo)) AS ejecutivo,
+                CONVERT(char(10), fecha_foto, 126) AS fecha_foto,
+                rut, operacion, empresa, producto_cliente, ciclo, contenido, monto
+            FROM dbo.sth_bench_foto
+            WHERE periodo = ?
+        """
+        filas = []
+        for r in run_query(sql, (periodo,)):
+            producto = _producto_de(r.get("producto_cliente"), r.get("empresa"))
+            if producto is None or r.get("ciclo") is None:
+                continue
+            filas.append({**r, "producto": producto, "ciclo": int(r["ciclo"]), "monto": float(r.get("monto") or 0)})
+        return filas
+    return cached(("sth", "fotos", periodo), cargar)
+
+
+def _fotos(periodo: str) -> dict[tuple[str, str, int], dict]:
+    """Foto agregada por (ejecutivo en minusculas, producto, ciclo): deuda, saldo contenido y fecha de la foto."""
+    result: dict[tuple[str, str, int], dict] = {}
+    for r in _fotos_operaciones(periodo):
+        item = result.setdefault(
+            (r["ejecutivo"].lower(), r["producto"], r["ciclo"]),
+            {"deuda": 0.0, "saldo": 0.0, "fecha_foto": r["fecha_foto"]},
+        )
+        item["deuda"] += r["monto"]
+        if int(r.get("contenido") or 0) == 1:
+            item["saldo"] += r["monto"]
+    return result
+
+
+def _expand_cartera_de(rows: list[dict], producto: str, vigencias: dict, fotos: dict) -> list[dict]:
+    """Agrega una fila para quien trabajo una cartera antes del cambio (cartera_de), marcada compartida=True: en los
+    totales pesa una sola vez. Si hay foto de antes del cambio (dbo.sth_bench_foto) lleva esas cifras; si no, las de
+    hoy de la duena del carterizado."""
+    copias: list[dict] = []
+    for vig in vigencias.values():
+        if vig["producto"] != producto or not vig["cartera_de"]:
+            continue
+        duena = vig["cartera_de"].lower()
+        for ciclo in sorted(vig["ciclos"]):
+            base = next(
+                (r for r in rows if (r.get("ejecutivo") or "").strip().lower() == duena and int(r["ciclo"]) == ciclo),
+                None,
+            )
+            foto = fotos.get((vig["ejecutivo"].lower(), producto, ciclo))
+            if base is None and foto:
+                base = next((r for r in rows if int(r["ciclo"]) == ciclo), None)
+            if base is None:
+                continue
+            copia = {**base, "ejecutivo": vig["ejecutivo"], "compartida": True, "cartera_de": vig["cartera_de"]}
+            copia.pop("grupal", None)
+            if foto:
+                pct = _safe_div(foto["saldo"], foto["deuda"])
+                cumpl = _cumplimiento_meta(pct, float(copia.get("meta_contenido_pct") or 0))
+                copia.update({
+                    "deuda_asignada": foto["deuda"],
+                    "saldo_contenido": foto["saldo"],
+                    "porcentaje_contenido": pct,
+                    "cumplimiento_meta": cumpl,
+                    "cumplimiento_final": cumpl,
+                    "fecha_foto": foto["fecha_foto"],
+                })
+            copias.append(copia)
+    return rows + copias
+
+
 def _expand_grupal(rows: list[dict], integrantes: list[str]) -> list[dict]:
     """Reemplaza cada fila 'Grupal' por una copia por integrante, marcada con grupal=True."""
     if not integrantes:
@@ -593,6 +719,8 @@ def get_detail_view(filters: dict) -> list[dict]:
     productos_con_ciclo = _products_with_cycle_config(periodo)
     integrantes_grupal = _grupal_members(periodo)
     multiproducto = _reglas_multiproducto(periodo)
+    vigencias = _vigencias(periodo)
+    fotos = _fotos(periodo)
 
     result: list[dict] = []
     for product in _productos_del_periodo(periodo):
@@ -604,6 +732,7 @@ def get_detail_view(filters: dict) -> list[dict]:
             )
         )
         rows = _expand_grupal(data["rows"], integrantes_grupal.get(product, []))
+        rows = _expand_cartera_de(rows, product, vigencias, fotos)
 
         # Con reglas multiproducto la cartera 'Grupal' solo se mide en su propio bloque.
         sin_grupal = product != "multiproducto" if multiproducto else product in ("hipotecario", "consumo")
@@ -617,6 +746,21 @@ def get_detail_view(filters: dict) -> list[dict]:
         grouped: dict[int, dict] = {}
         # La deuda del grupal viene repetida en cada integrante: se suma una sola vez por ciclo.
         grupal_sumado: set[int] = set()
+        # Igual con la cartera compartida (cartera_de): se suma la de la duena, o la copia si la duena no esta.
+        propias = {
+            ((r.get("ejecutivo") or "").strip().lower(), int(r["ciclo"])) for r in rows if not r.get("compartida")
+        }
+        compartida_sumada: set[tuple[str, int]] = set()
+
+        def _repetida(row) -> bool:
+            if not row.get("compartida"):
+                return False
+            clave = (row["cartera_de"].strip().lower(), int(row["ciclo"]))
+            if clave in propias or clave in compartida_sumada:
+                return True
+            compartida_sumada.add(clave)
+            return False
+
         for row in rows:
             ciclo = int(row["ciclo"])
             item = grouped.setdefault(
@@ -634,6 +778,8 @@ def get_detail_view(filters: dict) -> list[dict]:
                 if ciclo in grupal_sumado:
                     continue
                 grupal_sumado.add(ciclo)
+            if _repetida(row):
+                continue
             item["deuda_asignada"] += float(row.get("deuda_asignada") or 0)
             item["saldo_contenido"] += float(row.get("saldo_contenido") or 0)
 
@@ -711,13 +857,19 @@ def get_detail_view(filters: dict) -> list[dict]:
         deuda_total_final = 0.0
         suma_final_ponderada = 0.0
         grupal_ponderado = False
+        ejecutivos_bloque = {str(r["ejecutivo"]).strip().lower() for r in pivot_rows}
         for row_exec in pivot_rows:
             # Los integrantes del grupal comparten la misma deuda: pesa una sola vez.
             if row_exec["ciclos"] and all(x.get("grupal") for x in row_exec["ciclos"].values()):
                 if grupal_ponderado:
                     continue
                 grupal_ponderado = True
-            deuda_ref = sum(float(x.get("deuda_asignada") or 0) for x in row_exec["ciclos"].values())
+            # La cartera compartida pesa en la duena (si esta en el bloque), no de nuevo en la copia.
+            deuda_ref = sum(
+                float(x.get("deuda_asignada") or 0)
+                for x in row_exec["ciclos"].values()
+                if not (x.get("compartida") and x["cartera_de"].strip().lower() in ejecutivos_bloque)
+            )
             deuda_total_final += deuda_ref
             suma_final_ponderada += float(row_exec.get("cumplimiento_final") or 0) * deuda_ref
 
@@ -756,21 +908,32 @@ def get_operations_detail_view(filters: dict, ver_rut: bool = False) -> dict:
     page_size = min(500, max(1, int(filters.get("page_size") or 100)))
     offset = (page - 1) * page_size
 
-    # Los integrantes del grupal no tienen carterizado propio: sus operaciones son las del grupal.
+    # Carteras que ve el ejecutivo: la propia, la que trabajo antes de un cambio a mitad de mes (cartera_de) y,
+    # si es integrante, la del grupal (los integrantes no suelen tener carterizado propio).
+    carteras_ejecutivo: list[str] = []
+    params_where_ejecutivo: list[str] = []
+    con_grupal = False
     if ejecutivo and ejecutivo.lower() != "grupal":
         integrantes = {n.lower() for nombres in _grupal_members(periodo).values() for n in nombres}
-        if ejecutivo.lower() in integrantes:
-            ejecutivo = "Grupal"
+        con_grupal = ejecutivo.lower() in integrantes
+        carteras_ejecutivo = [ejecutivo] + sorted({
+            v["cartera_de"] for (nombre, _), v in _vigencias(periodo).items()
+            if nombre == ejecutivo.lower() and v["cartera_de"]
+        })
 
     carterizado_filter = ""
     join_type = "LEFT JOIN"
     params: list = [periodo, periodo]
     where_clauses = []
 
-    if ejecutivo and ejecutivo.lower() != "grupal":
+    if carteras_ejecutivo and not con_grupal and len(carteras_ejecutivo) == 1:
         carterizado_filter = "AND LTRIM(RTRIM(car.ejecutivo)) = ?"
         params.append(ejecutivo)
         join_type = "INNER JOIN"
+    elif carteras_ejecutivo:
+        nombres = carteras_ejecutivo + (["Grupal"] if con_grupal else [])
+        where_clauses.append(f"base.ejecutivo IN ({','.join('?' for _ in nombres)})")
+        params_where_ejecutivo = nombres
 
     params.extend([periodo, periodo])
 
@@ -787,6 +950,7 @@ def get_operations_detail_view(filters: dict, ver_rut: bool = False) -> dict:
         gestion_ctes += f", {nombre} AS ({sql})"
         gestion_joins += f"\n    LEFT JOIN {nombre} {alias} ON {alias}.rut = base.rut"
         params.extend([periodo, periodo])
+    params.extend(params_where_ejecutivo)
     for valor, alias in ((ultima_gestion, "ug"), (mejor_gestion, "mg")):
         if not valor:
             continue
@@ -935,6 +1099,7 @@ def get_operations_detail_view(filters: dict, ver_rut: bool = False) -> dict:
 def get_general_view(filters: dict) -> list[dict]:
     detail = get_detail_view(filters)
     producto_grupal = _producto_grupal(_period_start(filters.get("periodo")))
+    vigencias = _vigencias(_period_start(filters.get("periodo")))
     by_exec: dict[str, dict] = {}
 
     for block in detail:
@@ -972,22 +1137,51 @@ def get_general_view(filters: dict) -> list[dict]:
             acc["ciclos"].append((int(row["ciclo"]), row["tramo"]))
             acc["grupal"] = bool(row.get("grupal"))
             acc["cumplimiento_final"] = float(row["cumplimiento_final"])
+            if row.get("compartida"):
+                acc["cartera_de"] = row["cartera_de"]
+            if row.get("fecha_foto"):
+                acc["fecha_foto"] = row["fecha_foto"]
+
+    def _tramo(product: str, acc: dict) -> str:
+        if product == producto_grupal == "tarjeta":
+            # Hasta septiembre 2026 TC (grupal) se trabaja completo, no por tramo.
+            return "Todos"
+        return _tramos_trabajados([tramo for _, tramo in sorted(set(acc["ciclos"]))])
 
     for current in by_exec.values():
-        productos = current.pop("_productos")
-        # Producto trabajado: el de mayor deuda asignada.
-        product, acc = max(productos.items(), key=lambda kv: kv[1]["deuda"])
-        ciclos = sorted(set(acc["ciclos"]))
+        productos = current["_productos"]
+        nombre = str(current["ejecutivo"]).strip().lower()
+        vigentes = {p: vigencias[(nombre, p)] for p in productos if (nombre, p) in vigencias}
+        if vigentes:
+            # Cambio a mitad de mes: cada producto pesa por sus dias; el trabajado es el vigente al cierre.
+            peso_total = sum(v["peso"] for v in vigentes.values()) or 1.0
+            product = max(vigentes, key=lambda p: (vigentes[p]["hasta"], productos[p]["deuda"]))
+            current["cumplimiento_final"] = sum(
+                productos[p]["cumplimiento_final"] * v["peso"] for p, v in vigentes.items()
+            ) / peso_total
+            current["detalle_proporcional"] = [
+                {
+                    "producto": p,
+                    "tramo": _tramo(p, productos[p]),
+                    "desde": v["desde"],
+                    "hasta": v["hasta"],
+                    "dias": v["dias"],
+                    "peso": v["peso"],
+                    "cumplimiento": productos[p]["cumplimiento_final"],
+                    "fecha_foto": productos[p].get("fecha_foto"),
+                }
+                for p, v in sorted(vigentes.items(), key=lambda kv: kv[1]["desde"])
+            ]
+        else:
+            # Producto trabajado: el de mayor deuda asignada.
+            product = max(productos, key=lambda p: productos[p]["deuda"])
+            current["cumplimiento_final"] = productos[product]["cumplimiento_final"]
+        acc = productos[product]
         current["producto_trabajado"] = product
         current["deuda_referencia"] = acc["deuda"]
         current["grupal"] = acc["grupal"]
-        current["cumplimiento_final"] = acc["cumplimiento_final"]
-        current["_orden_tramo"] = min(TRAMO_ORDER.get(tramo, 99) for _, tramo in ciclos)
-        if product == producto_grupal == "tarjeta":
-            # Hasta septiembre 2026 TC (grupal) se trabaja completo, no por tramo.
-            current["tramo_trabajado"] = "Todos"
-        else:
-            current["tramo_trabajado"] = _tramos_trabajados([tramo for _, tramo in ciclos])
+        current["_orden_tramo"] = min(TRAMO_ORDER.get(tramo, 99) for _, tramo in acc["ciclos"])
+        current["tramo_trabajado"] = _tramo(product, acc)
 
     rows = list(by_exec.values())
     rows.sort(
@@ -998,21 +1192,29 @@ def get_general_view(filters: dict) -> list[dict]:
             str(x.get("ejecutivo") or ""),
         )
     )
+    # Total: cada cartera pesa una sola vez. Los integrantes de un grupal comparten la misma deuda, y quien cambio a
+    # mitad de mes aporta cada producto que vio con el cumplimiento de esa cartera (la compartida cuenta en su duena).
+    carteras: dict[tuple, tuple[float, float]] = {}
+    copias: dict[tuple, tuple[float, float]] = {}
     for r in rows:
+        productos = r.pop("_productos")
         r.pop("_orden_tramo", None)
-
-    # Los integrantes de un grupal comparten la misma deuda: pesa una sola vez en el total.
-    total_deuda = 0.0
-    total_cumpl = 0.0
-    grupal_ponderado: set[tuple[str, str]] = set()
-    for r in rows:
-        if r.get("grupal"):
-            clave = (r["producto_trabajado"], r["tramo_trabajado"])
-            if clave in grupal_ponderado:
-                continue
-            grupal_ponderado.add(clave)
-        total_deuda += float(r.get("deuda_referencia") or 0)
-        total_cumpl += float(r.get("cumplimiento_final") or 0) * float(r.get("deuda_referencia") or 0)
+        if r.get("detalle_proporcional"):
+            piezas = [(p, productos[p]) for p in (d["producto"] for d in r["detalle_proporcional"])]
+        else:
+            piezas = [(r["producto_trabajado"], productos[r["producto_trabajado"]])]
+        for product, acc in piezas:
+            if acc["grupal"]:
+                clave = ("grupal", product, _tramo(product, acc))
+            else:
+                clave = ("cartera", product, (acc.get("cartera_de") or r["ejecutivo"]).strip().lower())
+            # La copia compartida (con foto de antes del cambio puede traer otras cifras) solo cuenta si la duena no esta.
+            destino = copias if acc.get("cartera_de") else carteras
+            destino.setdefault(clave, (acc["deuda"], acc["cumplimiento_final"]))
+    for clave, valor in copias.items():
+        carteras.setdefault(clave, valor)
+    total_deuda = sum(deuda for deuda, _ in carteras.values())
+    total_cumpl = sum(deuda * cumpl for deuda, cumpl in carteras.values())
     rows.append(
         {
             "ejecutivo": "Total general",
@@ -1095,7 +1297,37 @@ def get_operaciones_excel(filters: dict) -> list[dict]:
         if r.get("ejecutivo") and r.get("producto") and r.get("ciclo") is not None
     }
     productos_con_ciclo = _products_with_cycle_config(periodo)
+    # Quien trabajo una cartera antes de un cambio a mitad de mes: (duena, producto, ciclo) -> [ejecutivos].
+    # Si hay foto de antes del cambio (dbo.sth_bench_foto), sus operaciones van en vez de la copia de las de hoy.
+    fotos = _fotos(periodo)
+    compartidas: dict[tuple[str, str, int], list[str]] = {}
     filas: list[dict] = []
+    for v in _vigencias(periodo).values():
+        if not v["cartera_de"]:
+            continue
+        for c in v["ciclos"]:
+            if (v["ejecutivo"].lower(), v["producto"], c) not in fotos:
+                compartidas.setdefault((v["cartera_de"].strip().lower(), v["producto"], c), []).append(v["ejecutivo"])
+    for r in _fotos_operaciones(periodo):
+        v = _vigencias(periodo).get((r["ejecutivo"].lower(), r["producto"]))
+        if not v or not v["cartera_de"] or r["ciclo"] not in v["ciclos"]:
+            continue
+        contenido = int(r.get("contenido") or 0) == 1
+        filas.append({
+            "producto": r["producto"],
+            "ciclo": r["ciclo"],
+            "tramo": _tramo_meta(r["producto"], r["ciclo"], periodo),
+            "ejecutivo": v["ejecutivo"],
+            "rut": r["rut"],
+            "operacion": r["operacion"],
+            "ciclo_bench": r["ciclo"],
+            "producto_cliente": r["producto_cliente"],
+            "deuda": r["monto"],
+            "contenido": contenido,
+            "saldo_contenido": r["monto"] if contenido else 0.0,
+            "compartida": True,
+            "fecha_foto": r["fecha_foto"],
+        })
     for row in run_query(sql, (periodo, periodo, periodo)):
         bloque = _bloque_operacion(row, periodo, productos_con_ciclo, ciclos_ejecutivo)
         if bloque is None:
@@ -1103,7 +1335,7 @@ def get_operaciones_excel(filters: dict) -> list[dict]:
         producto, ciclo = bloque
         monto = float(row["monto"] or 0)
         contenido = int(row["contenido"] or 0) == 1
-        filas.append({
+        fila = {
             "producto": producto,
             "ciclo": ciclo,
             "tramo": _tramo_meta(producto, ciclo, periodo),
@@ -1115,5 +1347,8 @@ def get_operaciones_excel(filters: dict) -> list[dict]:
             "deuda": monto,
             "contenido": contenido,
             "saldo_contenido": monto if contenido else 0.0,
-        })
+        }
+        filas.append(fila)
+        for nombre in compartidas.get((row["ejecutivo"].strip().lower(), producto, ciclo), []):
+            filas.append({**fila, "ejecutivo": nombre, "compartida": True})
     return filas

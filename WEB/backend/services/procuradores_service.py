@@ -298,21 +298,24 @@ def _rango(periodo: str) -> tuple[str, str]:
     return desde.isoformat(), hasta.isoformat()
 
 
-# Gestiones del CRM judicial y de la API: cache propia de 15 min. Son fuentes externas, asi que no se borra con
-# cache.clear() (que corre con cada carga del ETL en la base de la plataforma) y las consultas corren pocas veces.
+# Gestiones del CRM judicial y de la base de Forum: fuentes externas, asi que no se borran con cache.clear() (que
+# corre con cada carga del ETL en la base de la plataforma). La productividad muestra siempre lo ultimo: solo se
+# comparte la consulta ACTUALIZADO_TTL segundos, para que los pedidos de una misma visita (cumplimiento, detalle,
+# Excel) no repitan la consulta del CRM (~5 s). El informe de diferencias (API de hitos, toda la historia) usa 15 min.
 GESTIONES_TTL = 15 * 60  # segundos
+ACTUALIZADO_TTL = 30  # segundos
 _gestiones_cache: dict[tuple, tuple[float, list[dict]]] = {}
 _gestiones_locks: dict[tuple, threading.Lock] = {}
 _gestiones_guard = threading.Lock()
 
 
-def _guardado(clave: tuple, cargar) -> list[dict]:
-    """Resultado de cargar() guardado GESTIONES_TTL. Un error no se guarda. Quien lo recibe no debe modificarlo."""
+def _guardado(clave: tuple, cargar, ttl: float = GESTIONES_TTL) -> list[dict]:
+    """Resultado de cargar() guardado ttl segundos. Un error no se guarda. Quien lo recibe no debe modificarlo."""
     with _gestiones_guard:
         lock = _gestiones_locks.setdefault(clave, threading.Lock())
     with lock:  # si dos pedidos llegan a la vez, la consulta corre una sola vez
         guardado = _gestiones_cache.get(clave)
-        if guardado and time.monotonic() - guardado[0] < GESTIONES_TTL:
+        if guardado and time.monotonic() - guardado[0] < ttl:
             return guardado[1]
         filas = cargar()
         _gestiones_cache[clave] = (time.monotonic(), filas)
@@ -360,10 +363,10 @@ def _repartir_sc(filas: list[dict], periodo: str) -> list[dict]:
 
 def _gestiones(periodo: str) -> tuple[list[dict], dict[str, str]]:
     """Gestiones del mes (CRM + base de Forum) y aviso si la base de Forum no se pudo leer."""
-    filas = _repartir_sc(_guardado(("crm", periodo), lambda: run_query_judicial(_GESTIONES_SQL, _rango(periodo))), periodo)
+    filas = _repartir_sc(_guardado(("crm", periodo), lambda: run_query_judicial(_GESTIONES_SQL, _rango(periodo)), ACTUALIZADO_TTL), periodo)
     avisos = {}
     try:
-        filas += [{**f, "registrado_por": f["usuario"]} for f in _guardado(("forum", periodo), lambda: _gestiones_forum(periodo))]
+        filas += [{**f, "registrado_por": f["usuario"]} for f in _guardado(("forum", periodo), lambda: _gestiones_forum(periodo), ACTUALIZADO_TTL)]
     except Exception as exc:  # la base de Forum caida no debe botar las demas carteras
         avisos[FORUM] = f"No se pudo consultar la base de Forum: {exc}"
     return filas, avisos
@@ -443,8 +446,7 @@ def _fila(metas: list[dict], cartera: str, ejecutivo: str, conteos: Counter, sin
     }
 
 
-@cached_view
-def get_general(filters: dict) -> dict:
+def get_general(filters: dict) -> dict:  # sin cached_view: siempre con las gestiones al dia
     periodo = _resolve_period(filters.get("periodo"))
     metas = _metas(periodo)
     gestiones, avisos = _gestiones(periodo)
@@ -470,8 +472,7 @@ def get_general(filters: dict) -> dict:
     }
 
 
-@cached_view
-def get_detalle(filters: dict) -> list[dict]:
+def get_detalle(filters: dict) -> list[dict]:  # sin cached_view: siempre con las gestiones al dia
     """Una fila por gestion contada: operacion, usuario, tribunal y fecha. Trae todas las gestiones, tengan o no
     meta (el Excel tiene una hoja por gestion); el cumplimiento solo muestra las variables con meta."""
     periodo = _resolve_period(filters.get("periodo"))
