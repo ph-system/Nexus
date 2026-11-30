@@ -73,6 +73,15 @@ def _cumplimiento_final(titulos: list[str], datos: int, total: int, mayor_deuda:
     return fn
 
 
+def _con_fijo(fn, filas: list[dict], datos: int):
+    """La formula fn, salvo en los ejecutivos con cumplimiento fijado a mano (sth_service.CUMPLIMIENTO_FIJO)."""
+    def con_fijo(ref, r: int):
+        fila = filas[r - datos] if datos <= r < datos + len(filas) else {}
+        fijo = fila.get("cumplimiento_fijo")
+        return fn(ref, r) if fijo is None else fijo
+    return con_fijo
+
+
 def _bloque(block: dict, top: int, multiproducto: bool) -> dict:
     """Filas y columnas del cuadro de un producto que empieza en la fila top."""
     pivot = [p for p in block["pivot_rows"] if not _es_grupal(p["ejecutivo"])]
@@ -90,6 +99,8 @@ def _bloque(block: dict, top: int, multiproducto: bool) -> dict:
             fila[f"c{c}_deuda"] = dato.get("deuda_asignada") or 0
             fila[f"c{c}_saldo"] = dato.get("saldo_contenido") or 0
             fila[f"c{c}_meta"] = (totales[c]["meta_contenido_pct"] or 0) / 100
+            if dato.get("cumplimiento_fijo") is not None:
+                fila["cumplimiento_fijo"] = dato["cumplimiento_fijo"] / 100
             fila[f"c{c}_pondera"] = (totales[c]["ponderador_nivel_1_pct"] or 0) / 100
         filas.append(fila)
 
@@ -102,7 +113,7 @@ def _bloque(block: dict, top: int, multiproducto: bool) -> dict:
                   total=totales[c]["saldo_contenido"] if con_grupal else "suma"),
             ratio("%CONT.", 1, 0, PCT2),
             valor("META %", f"c{c}_meta", PCT2, CELESTE, total=(totales[c]["meta_contenido_pct"] or 0) / 100),
-            formula("%CUMPL.", PCT, _cumplimiento_ciclo(titulo)),
+            formula("%CUMPL.", PCT, _con_fijo(_cumplimiento_ciclo(titulo), filas, datos)),
             valor("PONDERA", f"c{c}_pondera", PCT, CELESTE, total=(totales[c]["ponderador_nivel_1_pct"] or 0) / 100),
         ])
         for c, titulo in zip(ciclos, titulos)

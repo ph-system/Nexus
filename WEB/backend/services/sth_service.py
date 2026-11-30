@@ -61,6 +61,12 @@ MULTIPRODUCTO_CICLOS = (0, 7)
 MULTIPRODUCTO_TRAMO = "Todos"
 TARJETA_CICLOS_MULTIPRODUCTO = (1, 4)
 
+# Cumplimiento (%) fijado a mano por (periodo, ejecutivo en minusculas, producto): reemplaza al calculado con la meta.
+# La deuda, el saldo y el % contenido siguen siendo los reales.
+CUMPLIMIENTO_FIJO = {
+    ("2026-11-01", "edith sequera", "multiproducto"): 111.0,
+}
+
 
 def _reglas_multiproducto(periodo: str) -> bool:
     return str(periodo)[:10] >= REGLAS_MULTIPRODUCTO_DESDE
@@ -295,6 +301,17 @@ def _aplicar_fotos_grupal(rows: list[dict], producto: str, vigencias: dict, foto
                 "fecha_foto": foto["fecha_foto"],
                 "foto": True,
             }
+        result.append(row)
+    return result
+
+
+def _aplicar_cumplimiento_fijo(rows: list[dict], producto: str, periodo: str) -> list[dict]:
+    """Reemplaza el cumplimiento de las filas con valor en CUMPLIMIENTO_FIJO (marcadas con cumplimiento_fijo)."""
+    result = []
+    for row in rows:
+        fijo = CUMPLIMIENTO_FIJO.get((str(periodo)[:10], (row.get("ejecutivo") or "").strip().lower(), producto))
+        if fijo is not None:
+            row = {**row, "cumplimiento_meta": fijo, "cumplimiento_final": fijo, "cumplimiento_fijo": fijo}
         result.append(row)
     return result
 
@@ -769,6 +786,7 @@ def get_detail_view(filters: dict) -> list[dict]:
         rows = _expand_grupal(data["rows"], integrantes_grupal.get(product, []))
         rows = _aplicar_fotos_grupal(rows, product, vigencias, fotos)
         rows = _expand_cartera_de(rows, product, vigencias, fotos)
+        rows = _aplicar_cumplimiento_fijo(rows, product, periodo)
 
         # Con reglas multiproducto la cartera 'Grupal' solo se mide en su propio bloque.
         sin_grupal = product != "multiproducto" if multiproducto else product in ("hipotecario", "consumo")
