@@ -2,7 +2,8 @@
 
 Notificaciones, embargos, oficios e incautaciones salen del CRM judicial (otro servidor) para Santander Consumer
 y Tanner, y de la base PostgreSQL de la plataforma judicial (BD_HOST, tabla gestion_causa) para Forum.
-Recupero castigo y gestion judicial se ingresan a mano. Metas, pesos y logros manuales: dbo.procuradores_metas.
+Recupero castigo y gestion judicial se ingresan a mano, salvo el recupero de Tanner desde RECUPERO_CORREO_DESDE: lo
+carga recupero_tanner.py desde el correo. Metas, pesos y logros manuales: dbo.procuradores_metas.
 
 Una meta con ejecutivo GRUPAL es de la cartera: su logro cuenta las gestiones de todos los usuarios de esa
 cartera y se aplica a cada uno de sus ejecutivos.
@@ -29,6 +30,7 @@ from services._comunes import clean as _clean
 
 AUTOMATICAS = ("notificaciones", "embargos", "oficios", "incautaciones")
 MANUALES = ("recupero", "gestion_judicial")
+RECUPERO_CORREO_DESDE = "2026-11"  # recupero de Tanner desde el correo; octubre quedo como se ingreso a mano
 ETIQUETAS = {
     "notificaciones": "Notificaciones",
     "embargos": "Embargos",
@@ -292,6 +294,11 @@ def _usuario_key(value: object) -> str:
     return _clean(value).upper()
 
 
+def es_recupero_correo(periodo: str, cartera: str, variable: str) -> bool:
+    """El logro lo carga recupero_tanner.py desde el correo: no se ingresa a mano."""
+    return cartera == "TANNER" and variable == "recupero" and periodo[:7] >= RECUPERO_CORREO_DESDE
+
+
 def _rango(periodo: str) -> tuple[str, str]:
     desde = date.fromisoformat(f"{periodo[:7]}-01")
     hasta = date(desde.year + desde.month // 12, desde.month % 12 + 1, 1)
@@ -468,7 +475,14 @@ def get_general(filters: dict) -> dict:  # sin cached_view: siempre con las gest
         "periodo": periodo,
         "tope_cumplimiento": TOPE_CUMPLIMIENTO,
         "carteras": carteras,
-        "metas": [{**m, "cartera_titulo": CARTERAS.get(m["cartera"], m["cartera"])} for m in metas],
+        "metas": [
+            {
+                **m,
+                "cartera_titulo": CARTERAS.get(m["cartera"], m["cartera"]),
+                "automatico": es_recupero_correo(periodo, m["cartera"], m["variable"]),
+            }
+            for m in metas
+        ],
     }
 
 
@@ -494,7 +508,9 @@ def get_detalle(filters: dict) -> list[dict]:  # sin cached_view: siempre con la
 
 
 def guardar_logros(periodo: str, valores: list[dict], user_id: int) -> None:
-    """Guarda recupero y gestion judicial. Valor vacio = sin ingresar. Todo o nada."""
+    """Guarda recupero y gestion judicial. Valor vacio = sin ingresar. Todo o nada.
+    El recupero que llega por correo se omite, para no pisarlo con lo que tenia abierto el formulario."""
+    valores = [v for v in valores if not es_recupero_correo(periodo, v["cartera"], v["variable"])]
     for item in valores:
         if item["variable"] not in MANUALES:
             raise ValueError(f"{item['variable']} no se ingresa a mano")

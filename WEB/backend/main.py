@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import datos_version
 import kpi_auto
 import precalentar
+import recupero_tanner
 
 from routers.admin_users import router as admin_users_router
 from routers.administrativas import router as administrativas_router
@@ -39,6 +40,7 @@ async def lifespan(_app: FastAPI):
     precalentar.iniciar()
     datos_version.iniciar()
     kpi_auto.iniciar()
+    recupero_tanner.iniciar()
     yield
 
 

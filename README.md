@@ -85,6 +85,17 @@ API_BI_CLIENTE_FORUM=id_cliente_forum
 # API_BI_URL=...   (opcional; por defecto la URL de produccion del PDF)
 ```
 
+Recupero de Tanner (desde 2026-11): el backend revisa el buzon una vez al dia, a las 11:00
+(`WEB/backend/recupero_tanner.py`, mismas credenciales `GRAPH_*`), y toma los dos Excel del ultimo correo de recupero
+Tanner, solo las filas con `Gestor = PHOENIX`. Guarda cada pago en `dbo.tmp_tanner_recupero` (`SQL_tanner_recupero.sql`),
+con `tipo` CASTIGO o VIGENTE segun el nombre del archivo, y la suma del castigo (MM$) como logro de recupero en
+procuradores, que ya no se ingresa a mano. Ver sin guardar: `python recupero_tanner.py --dry-run` desde `WEBackend`.
+
+```env
+# RECUPERO_TANNER_BUZON=...   (opcional; por defecto el buzon definido en recupero_tanner.py)
+# RECUPERO_TANNER=0           (opcional; apaga la carga)
+```
+
 ## Ejecutar aplicacion web
 
 Opcion rapida en Windows:
