@@ -179,7 +179,7 @@ export default function ProcuradoresPage() {
     setGuardando(true);
     setErrorLogros("");
     try {
-      const valores = metasManuales.map((meta) => {
+      const valores = metasManuales.filter((meta) => !meta.automatico).map((meta) => {
         const texto = String(logros[claveLogro(meta)] ?? "").trim().replace(",", ".");
         return { cartera: meta.cartera, ejecutivo: meta.ejecutivo, variable: meta.variable, valor: texto === "" ? null : Number(texto) };
       });
@@ -214,7 +214,7 @@ export default function ProcuradoresPage() {
       <SectionCard
         key={item.cartera}
         title={item.titulo}
-        description={item.aviso || (item.fuente === "forum" ? "Gestiones de la plataforma judicial (gestion_causa), por fecha de la gestión." : "")}
+        description={item.aviso || ""}
         exportName={exportFileName("Procuradores", item.titulo, periodo)}
         bodyClassName=""
         footer={<StatusLegend items={cumplimientoLegendItems} />}
@@ -396,8 +396,10 @@ export default function ProcuradoresPage() {
                     inputMode="decimal"
                     aria-label={`Logro de ${NOMBRE_VARIABLE[meta.variable]}, ${meta.cartera_titulo}, ${meta.ejecutivo}`}
                     value={logros[claveLogro(meta)] ?? ""}
+                    disabled={meta.automatico}
                     onChange={(e) => setLogros((prev) => ({ ...prev, [claveLogro(meta)]: e.target.value }))}
                   />
+                  {meta.automatico && <span className="pd-muted pd-small">Automático desde el correo</span>}
                 </td>
               </tr>
             ))}
