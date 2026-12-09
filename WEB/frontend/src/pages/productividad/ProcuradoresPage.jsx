@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { downloadProcuradoresDiferencias, downloadProcuradoresExcel, fetchProcuradoresDetalle, fetchProcuradoresFilters, fetchProcuradoresGeneral, saveProcuradoresLogros } from "../../api";
+import { downloadProcuradoresDiferencias, downloadProcuradoresExcel, downloadProcuradoresPropuestaMetas, fetchProcuradoresDetalle, fetchProcuradoresFilters, fetchProcuradoresGeneral, saveProcuradoresLogros } from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import { Drawer, EmptyRow, Field, FilterBar, LoadingState, MetasBlock, MetasButton, MetasDrawer, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoClass, cumplimientoLegendItems, exportFileName } from "../../components/productividad/ui";
 import useDataVersion, { fechaVigente } from "../../hooks/useDataVersion";
@@ -41,6 +41,9 @@ function formatNumero(value) {
 
 
 function formatValor(variable, value) {
+  if (variable === "recupero") {
+    return `$ ${formatNumero(value)} MM`;
+  }
   return variable === "gestion_judicial" ? `${formatNumero(value)}%` : formatNumero(value);
 }
 
@@ -85,6 +88,7 @@ export default function ProcuradoresPage() {
   const esSuperAdmin = user?.role === "super_admin";
   const [descargando, descargar] = useExcelDownload();
   const [descargandoDif, descargarDif] = useExcelDownload();
+  const [descargandoProp, descargarProp] = useExcelDownload();
   const [periodo, setPeriodo] = useState("");
   const [periodos, setPeriodos] = useState([]);
   const [carteraFiltro, setCarteraFiltro] = useState("");
@@ -200,9 +204,15 @@ export default function ProcuradoresPage() {
     await descargar(() => downloadProcuradoresExcel(periodo), setError);
   }
 
-  // Gestiones que estan en el PJUD (API de hitos) y no se ingresaron en el CRM, y al reves.
+  // Gestiones del PJUD (API de hitos) del mes anterior y del mes en curso que no estan en el CRM en ninguna fecha;
+  // no depende del periodo elegido.
   async function descargarDiferencias() {
-    await descargarDif(() => downloadProcuradoresDiferencias(periodo), setError);
+    await descargarDif(() => downloadProcuradoresDiferencias(), setError);
+  }
+
+  // Propuesta de metas por ponderador con lo ultimo cargado (bench SC y asignacion Tanner); no depende del periodo.
+  async function descargarPropuesta() {
+    await descargarProp(() => downloadProcuradoresPropuestaMetas(), setError);
   }
 
   function renderCartera(item) {
@@ -295,8 +305,11 @@ export default function ProcuradoresPage() {
                 <button type="button" className="pd-btn pd-btn-secondary" onClick={descargarExcel} disabled={!periodo || descargando}>
                   <i className="bi bi-download" aria-hidden="true" /> {descargando ? "Descargando..." : "Descargar Excel"}
                 </button>
-                <button type="button" className="pd-btn pd-btn-secondary" onClick={descargarDiferencias} disabled={!periodo || descargandoDif}>
+                <button type="button" className="pd-btn pd-btn-secondary" onClick={descargarDiferencias} disabled={descargandoDif}>
                   <i className="bi bi-file-earmark-diff" aria-hidden="true" /> {descargandoDif ? "Descargando..." : "No ingresadas en CRM"}
+                </button>
+                <button type="button" className="pd-btn pd-btn-secondary" onClick={descargarPropuesta} disabled={descargandoProp}>
+                  <i className="bi bi-bullseye" aria-hidden="true" /> {descargandoProp ? "Generando..." : "Propuesta de metas"}
                 </button>
                 <button type="button" className="pd-btn pd-btn-secondary" onClick={abrirLogros} disabled={!metasManuales.length}>
                   <i className="bi bi-pencil-square" aria-hidden="true" /> Ingresar logros
@@ -329,6 +342,11 @@ export default function ProcuradoresPage() {
       </FilterBar>
 
       {error && <div className="alert alert-danger">{error}</div>}
+      {data?.sin_metas && (
+        <div className="alert alert-warning">
+          {data.periodo} aún no tiene metas cargadas: se muestran las gestiones del mes, sin cumplimiento.
+        </div>
+      )}
 
       <MetasDrawer open={metasOpen} onClose={() => setMetasOpen(false)} subtitle={`Vigentes para ${periodo || "N/D"}. Tope de ${formatPct(data?.tope_cumplimiento)} por variable.`}>
         <div className="iv-drawer-grid iv-drawer-grid-single">

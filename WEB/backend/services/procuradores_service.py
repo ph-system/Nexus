@@ -2,8 +2,8 @@
 
 Notificaciones, embargos, oficios e incautaciones salen del CRM judicial (otro servidor) para Santander Consumer
 y Tanner, y de la base PostgreSQL de la plataforma judicial (BD_HOST, tabla gestion_causa) para Forum.
-Recupero castigo y gestion judicial se ingresan a mano, salvo el recupero de Tanner desde RECUPERO_CORREO_DESDE: lo
-carga recupero_tanner.py desde el correo. Metas, pesos y logros manuales: dbo.procuradores_metas.
+Recupero castigo y gestion judicial se ingresan a mano, salvo el recupero de Tanner y Santander Consumer desde
+RECUPERO_CORREO_DESDE: lo cargan recupero_tanner.py y recupero_sc.py desde el correo. Metas, pesos y logros manuales: dbo.procuradores_metas.
 
 Una meta con ejecutivo GRUPAL es de la cartera: su logro cuenta las gestiones de todos los usuarios de esa
 cartera y se aplica a cada uno de sus ejecutivos.
@@ -30,7 +30,8 @@ from services._comunes import clean as _clean
 
 AUTOMATICAS = ("notificaciones", "embargos", "oficios", "incautaciones")
 MANUALES = ("recupero", "gestion_judicial")
-RECUPERO_CORREO_DESDE = "2026-11"  # recupero de Tanner desde el correo; octubre quedo como se ingreso a mano
+# Carteras cuyo recupero llega por correo y desde que periodo; octubre quedo como se ingreso a mano.
+RECUPERO_CORREO_DESDE = {"TANNER": "2026-11", "SANTANDER CONSUMER": "2026-11"}
 ETIQUETAS = {
     "notificaciones": "Notificaciones",
     "embargos": "Embargos",
@@ -295,8 +296,9 @@ def _usuario_key(value: object) -> str:
 
 
 def es_recupero_correo(periodo: str, cartera: str, variable: str) -> bool:
-    """El logro lo carga recupero_tanner.py desde el correo: no se ingresa a mano."""
-    return cartera == "TANNER" and variable == "recupero" and periodo[:7] >= RECUPERO_CORREO_DESDE
+    """El logro se carga desde el correo: no se ingresa a mano."""
+    desde = RECUPERO_CORREO_DESDE.get(cartera)
+    return variable == "recupero" and desde is not None and periodo[:7] >= desde
 
 
 def _rango(periodo: str) -> tuple[str, str]:
@@ -379,21 +381,34 @@ def _gestiones(periodo: str) -> tuple[list[dict], dict[str, str]]:
     return filas, avisos
 
 
+_METAS_SQL = """
+SELECT cartera, ejecutivo, variable, usuario_crm, CAST(peso AS float) AS peso,
+       CAST(meta AS float) AS meta, CAST(logro_manual AS float) AS logro_manual
+FROM dbo.procuradores_metas
+WHERE periodo = {periodo}
+"""
+
+
 def _metas(periodo: str) -> list[dict]:
-    return run_query(
-        """
-        SELECT cartera, ejecutivo, variable, usuario_crm, CAST(peso AS float) AS peso,
-               CAST(meta AS float) AS meta, CAST(logro_manual AS float) AS logro_manual
-        FROM dbo.procuradores_metas
-        WHERE periodo = ?
-        """,
-        (periodo,),
+    return run_query(_METAS_SQL.format(periodo="?"), (periodo,))
+
+
+def _metas_o_estructura(periodo: str) -> tuple[list[dict], bool]:
+    """(metas del periodo, True si aun no tiene metas). Sin metas se usan los procuradores, variables y usuarios
+    del ultimo mes anterior con metas, sin meta, peso ni logro: se ven las gestiones, sin cumplimiento."""
+    metas = _metas(periodo)
+    if metas:
+        return metas, False
+    anterior = _METAS_SQL.format(
+        periodo="(SELECT MAX(periodo) FROM dbo.procuradores_metas WHERE periodo < ?)"
     )
+    return [{**m, "peso": None, "meta": None, "logro_manual": None} for m in run_query(anterior, (periodo,))], True
 
 
 def _periodos() -> list[str]:
-    rows = run_query("SELECT DISTINCT periodo FROM dbo.procuradores_metas ORDER BY periodo DESC")
-    return [row["periodo"] for row in rows]
+    """Meses con metas y el mes en curso, aunque aun no tenga metas."""
+    rows = run_query("SELECT DISTINCT periodo FROM dbo.procuradores_metas")
+    return sorted({row["periodo"] for row in rows} | {date.today().isoformat()[:7]}, reverse=True)
 
 
 def _resolve_period(periodo: str | None) -> str:
@@ -418,7 +433,8 @@ def get_filter_values(periodo: str | None = None) -> dict:
 
 def _logro(meta: dict, conteos: Counter, sin_datos: set[str]) -> float | None:
     if meta["variable"] in MANUALES:
-        return meta["logro_manual"]
+        # Recupero y gestion judicial sin ingresar (ni llegados por correo): 0, no pendiente.
+        return meta["logro_manual"] if meta["logro_manual"] is not None else 0.0
     if meta["cartera"] in sin_datos:  # la base de Forum no respondio: N/D, no 0
         return None
     if meta["ejecutivo"] == GRUPAL or not meta["usuario_crm"]:
@@ -444,18 +460,19 @@ def _fila(metas: list[dict], cartera: str, ejecutivo: str, conteos: Counter, sin
     variables = {m["variable"]: _variable(m, conteos, sin_datos) for m in propias}
 
     pendientes = [ETIQUETAS[k] for k, v in variables.items() if v["peso"] and v["logro"] is None]
-    cumplimiento = sum(v["peso"] * (v["cumplimiento"] or 0) for v in variables.values())
+    cumplimiento = sum((v["peso"] or 0) * (v["cumplimiento"] or 0) for v in variables.values())
+    sin_metas = all(v["meta"] is None for v in variables.values())
     return {
         "ejecutivo": ejecutivo,
         "variables": variables,
-        "cumplimiento": None if cartera in sin_datos else cumplimiento,
+        "cumplimiento": None if cartera in sin_datos or sin_metas else cumplimiento,
         "pendientes": pendientes,
     }
 
 
 def get_general(filters: dict) -> dict:  # sin cached_view: siempre con las gestiones al dia
     periodo = _resolve_period(filters.get("periodo"))
-    metas = _metas(periodo)
+    metas, sin_metas = _metas_o_estructura(periodo)
     gestiones, avisos = _gestiones(periodo)
     conteos = Counter((r["cartera"], r["variable"], _usuario_key(r["usuario"])) for r in gestiones)
     sin_datos = set(avisos)
@@ -474,8 +491,10 @@ def get_general(filters: dict) -> dict:  # sin cached_view: siempre con las gest
     return {
         "periodo": periodo,
         "tope_cumplimiento": TOPE_CUMPLIMIENTO,
+        "sin_metas": sin_metas,
         "carteras": carteras,
-        "metas": [
+        # Sin metas del mes no hay metas que mostrar ni logros que ingresar.
+        "metas": [] if sin_metas else [
             {
                 **m,
                 "cartera_titulo": CARTERAS.get(m["cartera"], m["cartera"]),

@@ -12,7 +12,7 @@ from io import BytesIO
 
 from openpyxl import Workbook
 
-from services.excel_formato import AZUL, BLANCA, CELESTE, MONEDA, NARANJO, NEGRITA, PCT
+from services.excel_formato import AZUL, BLANCA, CELESTE, NARANJO, NEGRITA, PCT
 from services.excel_formato import celda as _celda
 from services.excel_formato import guardar
 from services.excel_formato import col as _col
@@ -37,8 +37,16 @@ RESUMEN = {
     "recupero": "RECUPERO",
     "gestion_judicial": "GEST. JUD",
 }
-# Recupero va en MM$ y gestion judicial en %, como en la planilla.
-FORMATOS = {"recupero": MONEDA, "gestion_judicial": 'General"%"'}
+# Recupero va como "$ 19,54 MM" (decimales solo si los tiene) y gestion judicial en %, como en la planilla.
+RECUPERO_MM = '"$ "#,##0" MM"'
+RECUPERO_MM_DECIMALES = '"$ "#,##0.00" MM"'
+FORMATOS = {"gestion_judicial": 'General"%"'}
+
+
+def _formato(variable: str, valor) -> str | None:
+    if variable == "recupero":
+        return RECUPERO_MM if float(valor or 0).is_integer() else RECUPERO_MM_DECIMALES
+    return FORMATOS.get(variable)
 HOJAS_DETALLE = ("notificaciones", "embargos", "oficios", "incautaciones")
 
 
@@ -83,9 +91,8 @@ def _tabla(ws, top: int, cartera: dict, bloque: dict, terminos: dict, pcts: dict
             if not (grupal and k):
                 dato = fila["variables"][variable]
                 hasta = ultima if grupal else None
-                fmt = FORMATOS.get(variable)
-                _celda(ws, r, c, dato["meta"], fill=CELESTE, fmt=fmt, hasta_fila=hasta)
-                _celda(ws, r, c + 1, dato["logro"], fill=NARANJO, fmt=fmt, hasta_fila=hasta)
+                _celda(ws, r, c, dato["meta"], fill=CELESTE, fmt=_formato(variable, dato["meta"]), hasta_fila=hasta)
+                _celda(ws, r, c + 1, dato["logro"], fill=NARANJO, fmt=_formato(variable, dato["logro"]), hasta_fila=hasta)
                 formula = f"=IFERROR(MIN({_col(c + 1)}{r}/{_col(c)}{r},{TOPE_CUMPLIMIENTO}),0)"
                 _celda(ws, r, c + 2, formula, font=NEGRITA, fmt=PCT, hasta_fila=hasta)
             pct_ref = f"{_col(c + 2)}{datos if grupal else r}"

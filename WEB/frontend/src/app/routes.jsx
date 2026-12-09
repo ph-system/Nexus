@@ -8,6 +8,7 @@ const BitCastigoPage = lazy(() => import("../pages/productividad/BitCastigoPage"
 const BitPage = lazy(() => import("../pages/productividad/BitPage"));
 const ContactabilidadItauVencidaPage = lazy(() => import("../pages/contactabilidad/ContactabilidadItauVencidaPage"));
 const EstrategiaItauCastigoPage = lazy(() => import("../pages/estrategia/EstrategiaItauCastigoPage"));
+const FacturaNegocioPage = lazy(() => import("../pages/facturas/FacturaNegocioPage"));
 const GestionesDiariasSctPage = lazy(() => import("../pages/administrativas/GestionesDiariasSctPage"));
 const GmPage = lazy(() => import("../pages/productividad/GmPage"));
 const ItauAdministrativasPage = lazy(() => import("../pages/administrativas/ItauAdministrativasPage"));
@@ -52,5 +53,6 @@ export const modulePages = {
   "/simuladores/renegociacion-itau": <SimuladorRenegociacionPage />,
   "/simuladores-veritus/convenios": <SimuladorVeritusPage />,
   "/rrhh/cumplimientos": <RrhhPage />,
+  "/facturas/sc-telefonia": <FacturaNegocioPage negocio="sc-telefonia" />,
   "/admin/usuarios": <AdminUsersPage />,
 };

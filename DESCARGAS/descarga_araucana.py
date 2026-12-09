@@ -88,16 +88,17 @@ def existe_archivo(ftp: FTP, ruta_remota: str) -> bool:
         return False
 
 
-def validar_archivos_remotos(ftp: FTP) -> None:
-    archivos_faltantes = []
-    if not existe_archivo(ftp, ruta_remota_asignacion):
-        archivos_faltantes.append("ASIGNACION")
-    if not existe_archivo(ftp, ruta_remota_recuperacion):
-        archivos_faltantes.append("RECUPERACION")
-
-    if archivos_faltantes:
-        faltantes = " y ".join(archivos_faltantes)
-        raise FileNotFoundError(f"No existe {faltantes} del mes actual")
+def validar_archivos_remotos(ftp: FTP) -> tuple[bool, bool]:
+    """La asignacion puede llegar dias despues que los pagos: se baja lo que exista y solo falla si no hay nada."""
+    hay_asignacion = existe_archivo(ftp, ruta_remota_asignacion)
+    hay_recuperacion = existe_archivo(ftp, ruta_remota_recuperacion)
+    if not hay_asignacion and not hay_recuperacion:
+        raise FileNotFoundError("No existe ASIGNACION ni RECUPERACION del mes actual")
+    if not hay_asignacion:
+        print("AVISO: no existe ASIGNACION del mes actual, se descarga solo RECUPERACION")
+    if not hay_recuperacion:
+        print("AVISO: no existe RECUPERACION del mes actual, se descarga solo ASIGNACION")
+    return hay_asignacion, hay_recuperacion
 
 
 def main():
@@ -109,16 +110,18 @@ def main():
         ftp.login(FTP_USER, FTP_PASSWORD)
 
         print("Conectado al FTP")
-        validar_archivos_remotos(ftp)
+        hay_asignacion, hay_recuperacion = validar_archivos_remotos(ftp)
         eliminar_archivos_locales()
 
-        print("ASIGNACION encontrada, descargando...")
-        descargar_archivo(ftp, ruta_remota_asignacion, ruta_local_asignacion)
-        print(f"ASIGNACION descargada en: {ruta_local_asignacion}")
+        if hay_asignacion:
+            print("ASIGNACION encontrada, descargando...")
+            descargar_archivo(ftp, ruta_remota_asignacion, ruta_local_asignacion)
+            print(f"ASIGNACION descargada en: {ruta_local_asignacion}")
 
-        print("RECUPERACION encontrada, descargando...")
-        descargar_archivo(ftp, ruta_remota_recuperacion, ruta_local_recuperacion)
-        print(f"RECUPERACION descargada en: {ruta_local_recuperacion}")
+        if hay_recuperacion:
+            print("RECUPERACION encontrada, descargando...")
+            descargar_archivo(ftp, ruta_remota_recuperacion, ruta_local_recuperacion)
+            print(f"RECUPERACION descargada en: {ruta_local_recuperacion}")
 
     print("Proceso FTP finalizado correctamente")
 

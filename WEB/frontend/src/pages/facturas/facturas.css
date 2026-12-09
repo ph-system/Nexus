@@ -1,0 +1,210 @@
+/* Panel Facturas (FacturaNegocioPage.jsx). Usa las variables --pd-* de productividad.css. */
+
+.fx-page {
+  /* Colores de los bloques: paleta categorica en orden fijo (azul, naranja, aqua, amarillo). */
+  --fx-vigente: #257de0;
+  --fx-anticipa: #f47230;
+  --fx-castigo: #00b894;
+  --fx-negocios: #f2a600;
+  --fx-grid: #e7e7e7;
+  --fx-eje: #c2c2c2;
+}
+
+.fx-serie-vigente { fill: var(--fx-vigente); background: var(--fx-vigente); }
+.fx-serie-anticipa { fill: var(--fx-anticipa); background: var(--fx-anticipa); }
+.fx-serie-castigo { fill: var(--fx-castigo); background: var(--fx-castigo); }
+.fx-serie-negocios { fill: var(--fx-negocios); background: var(--fx-negocios); }
+
+.fx-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-right: 6px;
+  flex: 0 0 auto;
+}
+
+/* ---- tarjetas */
+.fx-kpis {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.4fr) repeat(4, minmax(160px, 1fr));
+  gap: var(--pd-space-3);
+  margin-bottom: var(--pd-space-4);
+}
+
+.fx-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--pd-space-3) var(--pd-space-4);
+  background: var(--pd-surface);
+  border: 1px solid var(--pd-border);
+  border-radius: 10px;
+}
+
+.fx-kpi-total {
+  background: var(--pd-primary-soft);
+  border-color: var(--pd-primary-ring);
+}
+
+.fx-kpi-label {
+  display: flex;
+  align-items: center;
+  font-size: 0.8rem;
+  color: var(--pd-text-muted);
+}
+
+.fx-kpi-value {
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: var(--pd-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.fx-kpi-value-sm {
+  font-size: 1.2rem;
+}
+
+.fx-kpi-sub {
+  font-size: 0.78rem;
+  color: var(--pd-text-muted);
+}
+
+@media (max-width: 1100px) {
+  .fx-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fx-kpi-total { grid-column: 1 / -1; }
+}
+
+/* ---- grafico */
+.fx-chart {
+  position: relative;
+  width: 100%;
+}
+
+.fx-chart svg {
+  display: block;
+}
+
+.fx-grid { stroke: var(--fx-grid); stroke-width: 1; shape-rendering: crispEdges; }
+.fx-eje { stroke: var(--fx-eje); stroke-width: 1; shape-rendering: crispEdges; }
+
+.fx-tick {
+  font-size: 11px;
+  fill: var(--pd-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.fx-etiqueta {
+  font-size: 12px;
+  font-weight: 600;
+  fill: var(--pd-text);
+}
+
+.fx-atenuado path { opacity: 0.45; }
+
+.fx-chart rect:focus { outline: none; }
+
+.fx-tooltip {
+  position: absolute;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 200px;
+  padding: 8px 10px;
+  background: var(--pd-surface);
+  border: 1px solid var(--pd-border-strong);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
+  font-size: 0.78rem;
+  color: var(--pd-text);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.fx-tooltip-fila {
+  display: flex;
+  align-items: center;
+}
+
+.fx-tooltip-valor {
+  margin-left: auto;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fx-tooltip-total {
+  margin-top: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--pd-border);
+  font-weight: 600;
+}
+
+.fx-leyenda {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--pd-space-3);
+  font-size: 0.8rem;
+  color: var(--pd-text);
+}
+
+.fx-leyenda-item {
+  display: inline-flex;
+  align-items: center;
+}
+
+.fx-detalle-serie {
+  margin-top: var(--pd-space-3);
+  font-size: 0.85rem;
+}
+
+.fx-detalle-serie summary {
+  cursor: pointer;
+  color: var(--pd-primary);
+  margin-bottom: var(--pd-space-2);
+}
+
+.fx-vacio {
+  padding: var(--pd-space-4) 0;
+}
+
+/* ---- tablas y bloques */
+.fx-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pd-space-4);
+}
+
+@media (max-width: 900px) {
+  .fx-grid-2 { grid-template-columns: 1fr; }
+}
+
+.fx-fila-tenue td {
+  color: var(--pd-text-muted);
+}
+
+.fx-cargando {
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+
+.fx-supuestos {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+  color: var(--pd-text);
+}
+
+.fx-supuestos li + li {
+  margin-top: 6px;
+}
+
+.fx-supuesto-alerta {
+  color: var(--pd-warning-text);
+}
+
+.fx-supuesto-alerta i {
+  margin-right: 6px;
+  color: var(--pd-warning);
+}

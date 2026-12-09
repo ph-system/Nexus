@@ -72,12 +72,23 @@ def precalentar_sc_piloto() -> None:
         getattr(servicio, vista)({"periodo": fechas[0]}, "piloto")
 
 
+def precalentar_facturas() -> None:
+    """Factura simulada de cada negocio en su ultima fecha, con la evolucion del mes (lo que pide la pagina)."""
+    from services.factura import NEGOCIOS
+    for modulo in NEGOCIOS.values():
+        fechas = modulo.fechas()
+        if fechas:
+            modulo.simular(fechas[0])
+            modulo.serie(fechas[0])
+
+
 def precalentar(renovar: bool = True) -> None:
     """renovar=True vuelve a consultar aunque haya algo guardado (ciclo periodico). Con False usa los
     candados de la cache: sirve justo despues de limpiarla, cuando las paginas abiertas tambien piden."""
     pasos = [(modulo[0], functools.partial(precalentar_modulo, *modulo)) for modulo in MODULOS]
     pasos.append(("sc_piloto", precalentar_sc_piloto))
     pasos.append(("kpi_operacional", precalentar_kpi_operacional))
+    pasos.append(("facturas", precalentar_facturas))
     with cache.refrescando() if renovar else contextlib.nullcontext():
         for nombre, paso in pasos:
             inicio = time.perf_counter()

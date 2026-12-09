@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import datos_version
 import kpi_auto
 import precalentar
+import recupero_sc
 import recupero_tanner
 
 from routers.admin_users import router as admin_users_router
@@ -17,6 +18,7 @@ from routers.auth import router as auth_router
 from routers.bit_castigo import router as bit_castigo_router
 from routers.bit import router as bit_router
 from routers.estrategia_asignacion import router as estrategia_asignacion_router
+from routers.facturas import router as facturas_router
 from routers.gm import router as gm_router
 from routers.gestiones_diarias_sct import router as gestiones_diarias_sct_router
 from routers.kpi_avance_phoenix import router as kpi_avance_phoenix_router
@@ -41,6 +43,7 @@ async def lifespan(_app: FastAPI):
     datos_version.iniciar()
     kpi_auto.iniciar()
     recupero_tanner.iniciar()
+    recupero_sc.iniciar()
     yield
 
 
@@ -86,6 +89,7 @@ app.include_router(itau_vigente_router, prefix="/api/itau-vigente", tags=["itau-
 app.include_router(bit_castigo_router, prefix="/api/bit-castigo", tags=["bit-castigo"])
 app.include_router(bit_router, prefix="/api/bit", tags=["bit"])
 # app.include_router(factura_router, prefix="/api/factura", tags=["factura"])
+app.include_router(facturas_router, prefix="/api/facturas", tags=["facturas"])
 app.include_router(la_araucana_router, prefix="/api/la-araucana", tags=["la-araucana"])
 app.include_router(sth_router, prefix="/api/sth", tags=["sth"])
 app.include_router(simulador_veritus_router, prefix="/api/simulador-veritus", tags=["simulador-veritus"])

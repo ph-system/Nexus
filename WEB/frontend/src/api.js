@@ -676,10 +676,18 @@ export async function downloadProcuradoresExcel(periodo) {
   );
 }
 
-export async function downloadProcuradoresDiferencias(periodo) {
+// Mes anterior + mes en curso, sin importar el periodo elegido en la pagina.
+export async function downloadProcuradoresDiferencias() {
   return downloadExcelFile(
-    withQuery(`${API_BASE}/api/procuradores/export/diferencias`, { periodo }),
-    `Gestiones_no_ingresadas_CRM_${periodo || "periodo"}.xlsx`
+    `${API_BASE}/api/procuradores/export/diferencias`,
+    "Gestiones_no_ingresadas_CRM.xlsx"
+  );
+}
+
+export async function downloadProcuradoresPropuestaMetas() {
+  return downloadExcelFile(
+    `${API_BASE}/api/procuradores/export/propuesta-metas`,
+    `PROPUESTA_META_${["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"][new Date().getMonth()]}.xlsx`
   );
 }
 
@@ -765,4 +773,34 @@ export async function fetchVeritusDeudor(rut) {
   }
   const body = await res.json();
   return body.data;
+}
+
+// ---- Panel Facturas: factura simulada por negocio (routers/facturas.py)
+
+async function getFactura(url, mensajeError) {
+  const res = await apiFetch(url);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body?.detail || mensajeError);
+  }
+  return res.json();
+}
+
+export async function fetchFacturaFechas(negocio) {
+  return getFactura(`${API_BASE}/api/facturas/${negocio}/fechas`, "No se pudieron cargar las fechas de la factura");
+}
+
+export async function fetchFactura(negocio, fecha) {
+  return getFactura(withQuery(`${API_BASE}/api/facturas/${negocio}`, { fecha }), "No se pudo calcular la factura simulada");
+}
+
+export async function fetchFacturaSerie(negocio, fecha) {
+  return getFactura(withQuery(`${API_BASE}/api/facturas/${negocio}/serie`, { fecha }), "No se pudo cargar la evolución diaria");
+}
+
+export async function downloadFacturaExcel(negocio, fecha) {
+  return downloadExcelFile(
+    withQuery(`${API_BASE}/api/facturas/${negocio}/export`, { fecha }),
+    `factura_${negocio}_${fecha || "fecha"}.xlsx`
+  );
 }

@@ -672,18 +672,32 @@ def get_general(filters: dict) -> dict:
 def get_contencion_detalle(filters: dict) -> list[dict]:
     """Una fila por operacion del universo del cumplimiento (fases 1 a 3 de los canales del mes) con el ejecutivo de
     la mejor gestion, igual que get_general: la suma por ejecutivo, producto y fase con meta da los saldos del resumen.
-    meta_pct = meta de contencion de su producto y fase (None: no entra al cumplimiento)."""
+    meta_pct = meta de contencion de su producto y fase (None: no entra al cumplimiento).
+    fecha_pago = primera carga de contencion del mes en que la operacion aparece con saldo contenido. Contra la
+    FECHA_PAGO del Excel de honorarios del banco (octubre 2026) coincide en el 96% de los casos cuando hubo carga ese
+    dia; si ese dia no se cargo contencion, queda la fecha de la carga siguiente."""
     fecha_carga = _parse_fecha_carga(filters.get("fecha_carga"))
     periodo = _periodo_from_fecha(fecha_carga)
     metas, _ = _load_metas(periodo)
     rows = run_query(
         _base_cte(periodo)
-        + """
-    SELECT Ejecutivo, RUT, NOMBRE, OPER, Producto, Fase, CANAL, MARCA, SALDO_INI, SALDO_CONT
-    FROM base
+        + """, pago AS (
+        SELECT OPER, MIN(fecha_carga) AS fecha_pago
+        FROM dbo.contencion_itau_vencida
+        WHERE fecha_carga >= ?
+          AND fecha_carga <= ?
+          AND GESTOR = ?
+          AND COALESCE(CAST(SALDO_CONT AS float), 0) > 0
+        GROUP BY OPER
+    )
+    SELECT b.Ejecutivo, b.RUT, b.NOMBRE, b.OPER, b.Producto, b.Fase, b.CANAL, b.MARCA, b.SALDO_INI, b.SALDO_CONT,
+        CONVERT(char(10), p.fecha_pago, 126) AS fecha_pago
+    FROM base b
+    LEFT JOIN pago p
+        ON p.OPER = b.OPER
     OPTION (HASH JOIN)
     """,
-        (periodo, fecha_carga, fecha_carga, GESTOR_PHOENIX),
+        (periodo, fecha_carga, fecha_carga, GESTOR_PHOENIX, periodo, fecha_carga, GESTOR_PHOENIX),
     )
     filas = [
         {
@@ -697,6 +711,7 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
             "marca": _clean_text(row.get("MARCA")),
             "saldo_ini": float(row.get("SALDO_INI") or 0),
             "saldo_cont": float(row.get("SALDO_CONT") or 0),
+            "fecha_pago": _clean_text(row.get("fecha_pago")) or None,
             "meta_pct": metas.get(row.get("Producto"), {}).get("fases", {}).get(row.get("Fase")),
         }
         for row in rows

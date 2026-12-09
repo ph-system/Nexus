@@ -357,30 +357,18 @@ def ensure_table_and_columns(table_name: str, specs: list[ColumnSpec]) -> None:
         if table_name == TABLE_PAGOS:
             if "fecha_negocio" not in existing:
                 cur.execute(f"ALTER TABLE {table_name} ADD fecha_negocio DATE NULL;")
-            # Backfill de columnas operativas para mantener consistencia en datos historicos.
+            # Backfill de periodo/mes_proceso en filas antiguas: sale de fecha_negocio (mes del archivo), nunca de
+            # fecha_carga, que es el dia en que se guardo la fila y puede caer en el mes siguiente.
             cur.execute(
                 f"""
                 UPDATE {table_name}
                 SET
-                    fecha_carga = COALESCE(fecha_negocio, fecha_carga),
-                    mes_proceso = CASE
-                        WHEN COALESCE(fecha_negocio, fecha_carga) IS NULL THEN mes_proceso
-                        WHEN mes_proceso IS NOT NULL THEN mes_proceso
-                        ELSE RIGHT('0' + CAST(MONTH(COALESCE(fecha_negocio, fecha_carga)) AS varchar(2)), 2)
-                             + '-' + CAST(YEAR(COALESCE(fecha_negocio, fecha_carga)) AS varchar(4))
-                    END,
-                    periodo = CASE
-                        WHEN COALESCE(fecha_negocio, fecha_carga) IS NULL THEN periodo
-                        WHEN periodo IS NOT NULL THEN periodo
-                        ELSE RIGHT('0' + CAST(MONTH(COALESCE(fecha_negocio, fecha_carga)) AS varchar(2)), 2)
-                             + '-' + CAST(YEAR(COALESCE(fecha_negocio, fecha_carga)) AS varchar(4))
-                    END
-                WHERE COALESCE(fecha_negocio, fecha_carga) IS NOT NULL
-                  AND (
-                        fecha_carga <> COALESCE(fecha_negocio, fecha_carga)
-                        OR mes_proceso IS NULL
-                        OR periodo IS NULL
-                      )
+                    mes_proceso = COALESCE(mes_proceso, RIGHT('0' + CAST(MONTH(fecha_negocio) AS varchar(2)), 2)
+                                  + '-' + CAST(YEAR(fecha_negocio) AS varchar(4))),
+                    periodo = COALESCE(periodo, RIGHT('0' + CAST(MONTH(fecha_negocio) AS varchar(2)), 2)
+                              + '-' + CAST(YEAR(fecha_negocio) AS varchar(4)))
+                WHERE fecha_negocio IS NOT NULL
+                  AND (mes_proceso IS NULL OR periodo IS NULL)
                 """
             )
         elif table_name == TABLE_ASIGNACION:
@@ -457,8 +445,6 @@ def insert_append(
 
     if "fecha_negocio" in existing:
         insert_cols.append("fecha_negocio")
-    if table_name == TABLE_PAGOS and "fecha_carga" in existing:
-        insert_cols.append("fecha_carga")
     if "mes_proceso" in existing:
         insert_cols.append("mes_proceso")
     if "periodo" in existing:
@@ -473,8 +459,6 @@ def insert_append(
         for value, spec in zip(row, specs):
             out.append(convert_row_value(value, spec.kind, spec.name))
         if "fecha_negocio" in existing:
-            out.append(business_date_value)
-        if table_name == TABLE_PAGOS and "fecha_carga" in existing:
             out.append(business_date_value)
         if "mes_proceso" in existing:
             out.append(mes_proceso_value)
@@ -542,13 +526,16 @@ def process_file(path: Path, table_name: str, file_type: str, skip_if_loaded: bo
     insert_append(df, table_name, source_file, specs, replace_existing_source)
 
 
-def validate_required_inputs(jobs: list[tuple[Path, str, str, bool, bool]]) -> None:
-    missing = [(file_type, path) for path, _table_name, file_type, _skip_if_loaded, _replace_existing_source in jobs if not path.exists()]
-    if not missing:
-        return
-
-    detail = "; ".join(f"{file_type}: {path}" for file_type, path in missing)
-    raise FileNotFoundError(f"No se ejecuta ETL La Araucana: faltan archivos obligatorios ({detail})")
+def available_jobs(jobs: list[tuple[Path, str, str, bool, bool]]) -> list[tuple[Path, str, str, bool, bool]]:
+    """La asignacion puede llegar dias despues que los pagos: se carga lo que exista y solo falla si no hay nada."""
+    found = [job for job in jobs if job[0].exists()]
+    for path, _table_name, file_type, _skip_if_loaded, _replace_existing_source in jobs:
+        if not path.exists():
+            print(f"AVISO: no existe {file_type} ({path}), se omite")
+    if not found:
+        detail = "; ".join(f"{file_type}: {path}" for path, _t, file_type, _s, _r in jobs)
+        raise FileNotFoundError(f"No se ejecuta ETL La Araucana: no hay archivos ({detail})")
+    return found
 
 
 def main() -> None:
@@ -557,9 +544,7 @@ def main() -> None:
         (RECUPERACION_PATH, TABLE_PAGOS, "RECUPERACION", False, True),
     ]
 
-    validate_required_inputs(jobs)
-
-    for path, table_name, file_type, skip_if_loaded, replace_existing_source in jobs:
+    for path, table_name, file_type, skip_if_loaded, replace_existing_source in available_jobs(jobs):
         process_file(path, table_name, file_type, skip_if_loaded, replace_existing_source)
 
 

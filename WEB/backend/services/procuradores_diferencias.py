@@ -5,15 +5,21 @@ Carteras: Tanner y Forum (Santander Consumer no va en este informe).
 CRM = donde el procurador registra la gestion: CRM judicial para Tanner, plataforma judicial
 (gestion_causa en BD_HOST) para Forum.
 
-Cada hito del PJUD del mes se busca en el CRM (toda la historia, misma gestion, mismo pagare / causa / rol):
-Solo vale un registro del CRM de hasta 30 dias antes de la diligencia del PJUD: uno mas antiguo es otra gestion
-(por ejemplo, una notificacion de una demanda anterior).
-- INGRESADA EN EL MES: el CRM la tiene con fecha de gestion dentro del mes.
-- INGRESADA EN OTRO MES: el CRM la tiene, pero con fecha de otro mes (no suma a la productividad del mes).
-- NO INGRESADA: el CRM no la tiene.
+No depende del mes elegido en la pagina (pedido de la usuaria 2026-12-02): toma los hitos que el PJUD publico en el
+mes en curso (desde 2026-12-03; antes tambien el mes anterior), y busca cada uno en el CRM (toda la historia, misma gestion, mismo pagare / causa /
+rol). Lo que importa es que la gestion este ingresada para que cuente en la productividad, aunque quede en otro mes
+que el del PJUD (el PJUD la publica dias despues de la diligencia).
+En notificaciones solo vale un registro del CRM de hasta 30 dias antes de la diligencia del PJUD: uno mas antiguo
+es otra gestion (la notificacion de una demanda anterior). Embargos, oficios e incautaciones cuentan una vez por
+operacion, asi que vale un registro del CRM de cualquier fecha. Uno posterior al PJUD vale siempre.
+- INGRESADA: el CRM la tiene.
+- NO INGRESADA: el CRM no la tiene. Es lo que trae el Excel, solo si el ROL del PJUD es uno de los ROL con que
+  figura la operacion en el CRM (pedido 2026-12-03: un exhorto E- cuya operacion esta en el CRM con la causa C- no va).
+  Con una columna ACTIVO / INACTIVO en el CRM (vw_maestro_asignacion, FlagActivoDeudores = 1): Tanner por N° de
+  operacion; Forum por RUT del demandado (litigante DDO. de la causa o de su causa de origen), porque en el CRM la
+  operacion Forum es el RUT. Una operacion que no esta en la asignacion es INACTIVO.
 - OPERACION NO EXISTE EN CRM: el CRM no tiene la operacion (ni por pagare, ni por rol, ni por causa): no se
   considera en el informe, porque lo que falta es crear la operacion, no registrar la gestion.
-Al reves, EN CRM SIN PJUD son las gestiones que la productividad cuenta en el mes y que no tienen hito en el PJUD.
 """
 from __future__ import annotations
 
@@ -25,7 +31,7 @@ from openpyxl import Workbook
 from database import run_query_forum, run_query_judicial
 from integrations import api_hitos
 from services.excel_formato import AZUL, BLANCA, FECHA, TITULO, celda, guardar
-from services.procuradores_service import AUTOMATICAS, CARTERAS, ETIQUETAS, FORUM, _gestiones, _guardado, _rango, _resolve_period
+from services.procuradores_service import AUTOMATICAS, CARTERAS, FORUM, _guardado
 
 
 # Cartera -> cliente_id en la API de hitos (tabla cliente de la plataforma judicial).
@@ -39,8 +45,7 @@ ENDPOINTS_API = {
 }
 
 TOLERANCIA_CRM = timedelta(days=30)  # el CRM puede registrar la gestion antes de que el PJUD la publique
-INGRESADA_MES = "INGRESADA EN EL MES"
-INGRESADA_OTRO_MES = "INGRESADA EN OTRO MES"
+INGRESADA = "INGRESADA"
 NO_INGRESADA = "NO INGRESADA"
 SIN_OPERACION = "OPERACION NO EXISTE EN CRM"
 
@@ -87,6 +92,25 @@ UNION
 SELECT DISTINCT CAST([NUMERO OPERACION] AS varchar(50)), ROL
 FROM vw_histo_juicio_Reporte
 WHERE MANDANTE = 'TANNER'
+"""
+
+# Operaciones con su estado en el CRM: Tanner por N° de operacion, Forum por RUT (la operacion Forum es el RUT).
+# Activa si alguna de sus filas tiene FlagActivoDeudores = 1 (2 = inactiva).
+_ACTIVAS_CRM_SQL = """
+SELECT DescripcionMandante AS cartera, CAST(NumeroOperacion AS varchar(50)) AS op, CAST(RutDeudor AS varchar(50)) AS rut,
+       MIN(CAST(FlagActivoDeudores AS INT)) AS flag
+FROM vw_maestro_asignacion
+WHERE DescripcionMandante IN ('TANNER', 'FORUM')
+GROUP BY DescripcionMandante, NumeroOperacion, RutDeudor
+"""
+
+# RUT del demandado de cada causa Forum (la causa o su causa de origen, para los exhortos).
+_RUT_FORUM_SQL = """
+SELECT c.id AS causa_id, l.rut
+FROM causa c
+JOIN cuaderno cu ON cu.causa_id IN (c.id, c.causa_origen_id)
+JOIN litigante l ON l.cuaderno_id = cu.id
+WHERE c.id = ANY(%(ids)s) AND UPPER(TRIM(l.participante)) = 'DDO.'
 """
 
 # Causa del PJUD -> operacion Forum. Un exhorto (E-) no tiene gestiones propias: toma la operacion y el ROL de su
@@ -187,6 +211,36 @@ def _operaciones_crm() -> dict:
     return _indice(filas)
 
 
+def _rut(valor) -> str:
+    """RUT sin puntos ni digito verificador."""
+    return str(valor or "").split("-")[0].replace(".", "").strip().lstrip("0")
+
+
+def _activas_crm() -> dict:
+    """{(cartera, operacion o RUT): True si esta activa en el CRM}."""
+    activas: dict = {}
+    for r in run_query_judicial(_ACTIVAS_CRM_SQL):
+        clave = (r["cartera"], _pagare(r["op"]) if r["cartera"] == "TANNER" else _rut(r["rut"]))
+        activas[clave] = activas.get(clave, False) or r["flag"] == 1
+    return activas
+
+
+def _ruts_forum(causas: set) -> dict:
+    """causa_id -> RUTs del demandado."""
+    ids = sorted(i for i in causas if i is not None)
+    ruts: dict = {}
+    if ids:
+        for r in run_query_forum(_RUT_FORUM_SQL, {"ids": ids}):
+            ruts.setdefault(r["causa_id"], set()).add(_rut(r["rut"]))
+    return ruts
+
+
+def _activo(fila: dict, activas: dict, ruts_forum: dict) -> bool:
+    if fila["cartera"] == FORUM:
+        return any(activas.get((FORUM, rut)) for rut in ruts_forum.get(fila["causa_id"], ()))
+    return any(activas.get((fila["cartera"], op)) for op in fila["ops_crm"] or [fila["pagare"]])
+
+
 def _procuradores(ids: set) -> dict:
     """procurador_id de la API -> nombre en la plataforma judicial."""
     ids = sorted(i for i in ids if i is not None)
@@ -221,16 +275,21 @@ def _buscar(indice: dict, fila: dict) -> list[dict]:
     return []
 
 
-def get_diferencias(periodo: str | None) -> dict:
-    periodo = _resolve_period(periodo)
-    desde, hasta = (date.fromisoformat(d) for d in _rango(periodo))
+def _ventana(hoy: date) -> tuple[date, date]:
+    """Del primer dia del mes en curso al primer dia del mes siguiente."""
+    desde = hoy.replace(day=1)
+    hasta = date(hoy.year + (hoy.month == 12), hoy.month % 12 + 1, 1)
+    return desde, hasta
+
+
+def get_diferencias(hoy: date | None = None) -> dict:
+    """Hitos del PJUD del mes en curso, cada uno con su estado en el CRM (cualquier fecha)."""
+    desde, hasta = _ventana(hoy or date.today())
 
     hitos = []
     for cartera in CLIENTES_API:
         hitos += _guardado(("api_diferencias", cartera), lambda cartera=cartera: _hitos_api(cartera))
-    crm = _guardado(("crm_diferencias",), _crm)
-    indice_crm = _indice(crm)
-    indice_api = _indice(hitos)
+    indice_crm = _indice(_guardado(("crm_diferencias",), _crm))
     operaciones = _guardado(("operaciones_crm",), _operaciones_crm)
     nombres = _procuradores({h["procurador_id"] for h in hitos})
 
@@ -239,15 +298,21 @@ def get_diferencias(periodo: str | None) -> dict:
         if not hito["fecha"] or not desde <= hito["fecha"] < hasta:
             continue
         en_crm = _buscar(operaciones, {**hito, "variable": "operacion"})
-        # N° de operacion como figura en el CRM: en Forum es el LBxxxxxx de la plataforma; en Tanner, el pagare.
-        hito = {**hito, "op": (en_crm[0].get("op") if en_crm and hito["cartera"] == FORUM else hito["pagare"])}
-        desde_crm = min(d for d in (hito["fecha"], hito["diligencia"]) if d) - TOLERANCIA_CRM
+        # N° de operacion como figura en el CRM: en Forum es el LBxxxxxx de la plataforma; en Tanner, la operacion del
+        # CRM (puede no ser el pagare del PJUD: 1565693 en el PJUD es la 3632121 en el CRM, encontrada por ROL).
+        ops_crm = sorted({o.get("op") if hito["cartera"] == FORUM else o.get("pagare") for o in en_crm} - {None, ""})
+        hito = {**hito, "ops_crm": ops_crm, "op": ", ".join(ops_crm) or hito["pagare"]}
+        # Vale el registro del CRM de cualquier mes: lo que importa es que la gestion este ingresada. Solo en
+        # notificaciones uno de mas de 30 dias antes es otra gestion (una demanda nueva se vuelve a notificar).
+        # Embargos, oficios e incautaciones cuentan una vez por operacion: si el CRM ya lo tiene, esta ingresado,
+        # aunque el PJUD lo vuelva a marcar despues (p. ej. el oficio en un exhorto E- de otra ciudad).
+        if hito["variable"] == "notificaciones":
+            desde_crm = min(d for d in (hito["fecha"], hito["diligencia"]) if d) - TOLERANCIA_CRM
+        else:
+            desde_crm = date.min
         candidatas = [c for c in _buscar(indice_crm, hito) if _fecha(c["fecha"]) and _fecha(c["fecha"]) >= desde_crm]
-        del_mes = [c for c in candidatas if desde <= _fecha(c["fecha"]) < hasta]
-        if del_mes:
-            estado, match = INGRESADA_MES, min(del_mes, key=lambda c: _fecha(c["fecha"]))
-        elif candidatas:
-            estado, match = INGRESADA_OTRO_MES, min(candidatas, key=lambda c: abs((_fecha(c["fecha"]) - hito["fecha"]).days))
+        if candidatas:
+            estado, match = INGRESADA, min(candidatas, key=lambda c: abs((_fecha(c["fecha"]) - hito["fecha"]).days))
         elif en_crm:
             estado, match = NO_INGRESADA, None
         else:
@@ -264,50 +329,51 @@ def get_diferencias(periodo: str | None) -> dict:
             "crm_usuario": (match["usuario"] or "") if match else "",
             "crm_subestado": (match["subestado"] or "") if match else "",
         })
-
-    # Gestiones que la productividad cuenta en el mes y no tienen hito en el PJUD (en toda su historia).
-    solo_crm = []
-    for gestion in _gestiones(periodo)[0]:
-        if gestion["cartera"] not in CLIENTES_API or gestion["variable"] not in ENDPOINTS_API:
-            continue
-        fila = {**gestion, "pagare": _pagare(gestion["op"]), "rol": _texto(gestion.get("rol"))}
-        if not _buscar(indice_api, fila):
-            solo_crm.append(fila)
-
-    return {"periodo": periodo, "pjud": pjud, "solo_crm": solo_crm}
+    return {"desde": desde, "hasta": hasta, "pjud": pjud}
 
 
 # ---------------------------------------------------------------- Excel
-# Informe para cualquier lector: una hoja con las gestiones que aparecen en el PJUD en el mes y que no se
-# ingresaron en el CRM, con un titulo que explica que es cada fila.
+# Informe para cualquier lector: una hoja con las gestiones que aparecen en el PJUD en el mes en curso y que no se
+# ingresaron en el CRM (solo con el mismo ROL en PJUD y CRM), con un titulo que explica que es cada fila.
 
 GESTION_SINGULAR = {"notificaciones": "Notificación", "embargos": "Embargo", "oficios": "Oficio", "incautaciones": "Incautación"}
 MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre")
-COLUMNAS = (("MANDANTE", 14), ("N° OPERACIÓN", 16), ("ROL EN PJUD", 16), ("ROL EN CRM", 16), ("TRIBUNAL", 38),
-            ("GESTIÓN", 15), ("FECHA EN PJUD", 14), ("PROCURADOR", 34))
-COL_FECHA = 7
+COLUMNAS = (("MANDANTE", 14), ("N° OPERACIÓN CRM", 18), ("N° PAGARÉ PJUD", 16), ("ROL EN PJUD", 16), ("ROL EN CRM", 16), ("TRIBUNAL", 38),
+            ("GESTIÓN", 15), ("FECHA DILIGENCIA", 16), ("FECHA EN PJUD", 14), ("PROCURADOR", 34), ("ESTADO EN CRM", 15))
+COLS_FECHA = (8, 9)
+
+
+def _mismo_rol(fila: dict) -> bool:
+    """El ROL del PJUD es uno de los ROL con que figura la operacion en el CRM."""
+    return fila["rol"] in {r.strip() for r in fila["crm_rol"].split(",")}
 
 
 def _no_ingresadas(datos: dict) -> list[dict]:
     return sorted(
-        (f for f in datos["pjud"] if f["estado"] == NO_INGRESADA),
+        (f for f in datos["pjud"] if f["estado"] == NO_INGRESADA and _mismo_rol(f)),
         key=lambda f: (list(CLIENTES_API).index(f["cartera"]), f["procurador"], AUTOMATICAS.index(f["variable"]), f["fecha"] or date.min),
     )
 
 
-def build_excel(periodo: str | None) -> tuple:
-    datos = get_diferencias(periodo)
-    mes = date.fromisoformat(datos["periodo"] + "-01")
+def build_excel() -> tuple:
+    datos = get_diferencias()
+    desde, ultimo = datos["desde"], datos["hasta"] - timedelta(days=1)
     filas = _no_ingresadas(datos)
+    activas = _activas_crm() if filas else {}
+    ruts_forum = _ruts_forum({f["causa_id"] for f in filas if f["cartera"] == FORUM})
 
     wb = Workbook()
     ws = wb.active
     ws.title = "NO INGRESADAS EN CRM"
     ws.sheet_view.showGridLines = False
-    ws.cell(row=1, column=1, value=f"Gestiones no ingresadas en el CRM - {MESES[mes.month - 1]} {mes.year}").font = TITULO
+    ws.cell(row=1, column=1, value=(
+        f"Gestiones no ingresadas en el CRM - {MESES[desde.month - 1]} {desde.year}"
+    )).font = TITULO
     ws.cell(row=2, column=1, value=(
-        "Cada fila es una gestión que ya aparece en el Poder Judicial (PJUD) y que el procurador no registró en el CRM. "
-        "Solo operaciones que existen en el CRM; el ROL en CRM es el de la causa con que figura ahí."
+        "Cada fila es una gestión que el Poder Judicial (PJUD) publicó en el mes en curso y que el procurador no "
+        "registró en el CRM en ninguna fecha. Se ingresa con la fecha de la diligencia. "
+        "Solo operaciones que existen en el CRM con el mismo ROL que en el PJUD. "
+        "Estado en CRM: si la operación está activa o inactiva en la asignación del CRM."
     ))
     ws.cell(row=3, column=1, value=f"Total: {len(filas)} gestiones (Tanner y Forum).")
 
@@ -316,13 +382,14 @@ def build_excel(periodo: str | None) -> tuple:
         celda(ws, encabezado, c, titulo, font=BLANCA, fill=AZUL)
         ws.column_dimensions[chr(64 + c)].width = ancho
     for r, f in enumerate(filas, start=encabezado + 1):
-        valores = (CARTERAS.get(f["cartera"], f["cartera"]), f["op"], f["rol"], f["crm_rol"], f["tribunal"],
-                   GESTION_SINGULAR[f["variable"]], f["fecha"], f["procurador"])
+        valores = (CARTERAS.get(f["cartera"], f["cartera"]), f["op"], f["pagare"], f["rol"], f["crm_rol"], f["tribunal"],
+                   GESTION_SINGULAR[f["variable"]], f["diligencia"], f["fecha"], f["procurador"],
+                   "ACTIVO" if _activo(f, activas, ruts_forum) else "INACTIVO")
         for c, valor in enumerate(valores, start=1):
-            celda(ws, r, c, valor, fmt=FECHA if c == COL_FECHA else None)
+            celda(ws, r, c, valor, fmt=FECHA if c in COLS_FECHA else None)
     if filas:
         ws.auto_filter.ref = f"A{encabezado}:{chr(64 + len(COLUMNAS))}{encabezado + len(filas)}"
     else:
-        ws.cell(row=encabezado + 1, column=1, value="No hay gestiones pendientes de ingresar en el CRM este mes.")
+        ws.cell(row=encabezado + 1, column=1, value="No hay gestiones pendientes de ingresar en el CRM.")
     ws.freeze_panes = f"A{encabezado + 1}"
-    return guardar(wb), f"Gestiones_no_ingresadas_CRM_{datos['periodo']}.xlsx"
+    return guardar(wb), f"Gestiones_no_ingresadas_CRM_{date.today():%Y-%m-%d}.xlsx"

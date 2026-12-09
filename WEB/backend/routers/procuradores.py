@@ -7,6 +7,7 @@ from excel_export import xlsx_response
 from services.procuradores_diferencias import build_excel as build_excel_diferencias
 from services.procuradores_excel import build_excel
 from services.procuradores_service import get_detalle, get_filter_values, get_general, guardar_logros
+from services.propuesta_metas_excel import build_excel as build_excel_propuesta
 from routers._errores import error_500
 
 
@@ -64,11 +65,24 @@ def export(periodo: str | None = Query(default=None), _user: dict = Depends(requ
     return xlsx_response(output, filename)
 
 
-# Diferencias PJUD (API de hitos) vs CRM del mes: gestiones del PJUD no ingresadas en el CRM. Solo super admin.
+# Diferencias PJUD (API de hitos) vs CRM: gestiones del PJUD del mes en curso no ingresadas en el CRM en ninguna
+# fecha, con el mismo ROL en PJUD y CRM, y si la operacion esta activa en el CRM. No depende del periodo elegido.
+# Solo super admin.
 @router.get("/export/diferencias")
-def export_diferencias(periodo: str | None = Query(default=None), _user: dict = Depends(require_roles("super_admin"))) -> StreamingResponse:
+def export_diferencias(_user: dict = Depends(require_roles("super_admin"))) -> StreamingResponse:
     try:
-        output, filename = build_excel_diferencias(periodo)
+        output, filename = build_excel_diferencias()
+    except Exception as exc:
+        raise error_500(exc) from exc
+    return xlsx_response(output, filename)
+
+
+# Propuesta de metas (formato de PROPUESTA_METAS.xlsx) con lo ultimo cargado: bench SC y asignacion Tanner.
+# Solo super admin.
+@router.get("/export/propuesta-metas")
+def export_propuesta_metas(_user: dict = Depends(require_roles("super_admin"))) -> StreamingResponse:
+    try:
+        output, filename = build_excel_propuesta()
     except Exception as exc:
         raise error_500(exc) from exc
     return xlsx_response(output, filename)
