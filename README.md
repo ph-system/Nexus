@@ -91,9 +91,16 @@ Tanner, solo las filas con `Gestor = PHOENIX`. Guarda cada pago en `dbo.tmp_tann
 con `tipo` CASTIGO o VIGENTE segun el nombre del archivo, y la suma del castigo (MM$) como logro de recupero en
 procuradores, que ya no se ingresa a mano. Ver sin guardar: `python recupero_tanner.py --dry-run` desde `WEBackend`.
 
+Recupero de Santander Consumer (desde 2026-11): igual, a las 13:00 (`WEB/backend/recupero_sc.py`). Santander envia
+"Recupero judicial al dd-mm" con los datos en el cuerpo del correo: el detalle de PH.LEGAL va a
+`dbo.tmp_sc_recupero_judicial` (`SQL8_sc_recupero_judicial.sql`) y la suma, en MM$ sin decimales, al logro de recupero.
+Solo se usa si el detalle suma lo mismo que el resumen del correo.
+
 ```env
 # RECUPERO_TANNER_BUZON=...   (opcional; por defecto el buzon definido en recupero_tanner.py)
 # RECUPERO_TANNER=0           (opcional; apaga la carga)
+# RECUPERO_SC_BUZON=...       (opcional)
+# RECUPERO_SC=0               (opcional)
 ```
 
 ## Ejecutar aplicacion web

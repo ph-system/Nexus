@@ -192,10 +192,11 @@ def build_excel(fecha_carga: str | None) -> tuple:
         wb, "CONTENCION",
         [("EJECUTIVO", 28, None), ("RUT", 12, None), ("NOMBRE", 36, None), ("OPERACIÓN", 26, None),
          ("PRODUCTO", 14, None), ("FASE", 7, None), ("CANAL", 34, None), ("MARCA", 22, None),
-         ("SALDO INICIAL", 16, MONEDA), ("SALDO CONTENIDO", 16, MONEDA), ("META FASE", 11, PCT)],
+         ("SALDO INICIAL", 16, MONEDA), ("SALDO CONTENIDO", 16, MONEDA), ("FECHA PAGO", 12, FECHA),
+         ("META FASE", 11, PCT)],
         [
             [f["ejecutivo"], f["rut"], f["nombre"], f["operacion"], f["producto"], f["fase"], f["canal"], f["marca"],
-             f["saldo_ini"], f["saldo_cont"], f["meta_pct"]]
+             f["saldo_ini"], f["saldo_cont"], _fecha(f["fecha_pago"]), f["meta_pct"]]
             for f in sin_phoenix(get_contencion_detalle(filtros))
         ],
     )

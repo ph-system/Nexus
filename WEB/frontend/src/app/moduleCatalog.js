@@ -254,6 +254,22 @@ export const modulePanels = [
     ],
   },
   {
+    code: "facturas",
+    title: "Facturas",
+    description: "Factura simulada de cada negocio, día a día según los pagos que trae el bench.",
+    path: "/facturas",
+    accent: "warning",
+    modules: [
+      {
+        code: "factura-sc-telefonia",
+        title: "SC Telefonía",
+        description: "Vigente, Anticipa, castigo y negocios de Santander Consumer Telefonía, con su evolución en el mes.",
+        path: "/facturas/sc-telefonia",
+        buttonLabel: "Ver factura",
+      },
+    ],
+  },
+  {
     code: "admin",
     title: "Panel Admin",
     description: "Administración de usuarios y de sus permisos en la plataforma.",

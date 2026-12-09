@@ -25,12 +25,9 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import threading
-import time
-import unicodedata
 import zipfile
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from datetime import time as hora_del_dia
 from decimal import ROUND_HALF_UP, Decimal
 from io import BytesIO
@@ -38,8 +35,13 @@ from io import BytesIO
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
 
+import recupero_correo
 from database import get_connection, load_env_files
 from integrations.graph_mail import buscar_correos, descargar_adjunto, listar_adjuntos
+from recupero_correo import CorreoInvalido as ArchivoInvalido
+from recupero_correo import normal as _normal
+from recupero_correo import recibido as _recibido
+from recupero_correo import remitente as _remitente
 from services.procuradores_service import RECUPERO_CORREO_DESDE
 
 
@@ -47,7 +49,7 @@ logger = logging.getLogger("uvicorn.error")
 
 BUZON = "ctrejo@phoenixservice.cl"  # se cambia con RECUPERO_TANNER_BUZON
 DOMINIO_REMITENTE = "@phoenixservice.cl"  # un correo de afuera con el mismo asunto no se considera
-CARTERA, VARIABLE = "TANNER", "recupero"
+CARTERA = "TANNER"
 GESTOR = "PHOENIX"
 CASTIGO, VIGENTE = "CASTIGO", "VIGENTE"
 # Columnas de cada archivo (sin tildes, en mayusculas). Las de OBLIGATORIAS no pueden faltar.
@@ -60,19 +62,8 @@ COLUMNAS = {
 OBLIGATORIAS = ("mes", "operacion", "monto", "gestor")
 CAMPOS = ("operacion", "monto", "fecha_pago", "tipo_pago", "canal_pago", "canal_venta", "rut", "dv", "gestor")
 HORA = hora_del_dia(11, 0)  # una vez al dia; un correo que llega despues se toma al dia siguiente
-REINTENTO = 10 * 60  # segundos, si Graph o la base no responden
-ESPERA = 60  # segundos entre miradas al reloj (no consulta el buzon)
 TAMANO_MAXIMO = 10 * 1024 * 1024  # bytes; el mas grande (vigente) pesa unos 400 KB
 CENTESIMA = Decimal("0.01")
-
-
-class ArchivoInvalido(Exception):
-    """El correo no trae un archivo que se pueda usar."""
-
-
-def _normal(value: object) -> str:
-    texto = unicodedata.normalize("NFKD", str(value if value is not None else "")).encode("ascii", "ignore").decode()
-    return " ".join(texto.upper().split())
 
 
 def _periodo(value: object) -> str | None:
@@ -157,8 +148,7 @@ def leer_archivo(tipo: str, contenido: bytes) -> dict[str, list[dict]]:
 
 def es_correo_recupero(correo: dict) -> bool:
     asunto = _normal(correo.get("subject"))
-    remitente = ((correo.get("from") or {}).get("emailAddress") or {}).get("address") or ""
-    return "RECUPERO" in asunto and "TANNER" in asunto and remitente.lower().endswith(DOMINIO_REMITENTE)
+    return "RECUPERO" in asunto and "TANNER" in asunto and _remitente(correo).endswith(DOMINIO_REMITENTE)
 
 
 def tipo_archivo(nombre: str) -> str | None:
@@ -181,8 +171,7 @@ def _leer_correo(buzon: str, correo: dict) -> dict[tuple[str, str], dict]:
     if correo["id"] in _leidos:
         return _leidos[correo["id"]]
     adjuntos = listar_adjuntos(buzon, correo["id"])
-    recibido = datetime.fromisoformat(correo["receivedDateTime"].replace("Z", "+00:00")).astimezone()
-    recibido = recibido.replace(tzinfo=None)  # hora local, como las demas fechas de la base
+    recibido = _recibido(correo)
     salida: dict[tuple[str, str], dict] = {}
     for tipo in (CASTIGO, VIGENTE):
         archivos = [a for a in adjuntos if tipo_archivo(a.get("name") or "") == tipo]
@@ -217,21 +206,16 @@ def obtener_recupero(hoy: date | None = None) -> dict[tuple[str, str], dict]:
     """{(tipo, periodo): archivo} del correo mas nuevo que trae cada tipo y periodo, desde RECUPERO_CORREO_DESDE."""
     load_env_files()
     buzon = os.getenv("RECUPERO_TANNER_BUZON", "").strip() or BUZON
-    inicio_mes = (hoy or date.today()).replace(day=1)
-    desde = (inicio_mes - timedelta(days=1)).replace(day=1)
-    esperados = {
-        (tipo, periodo)
-        for tipo in (CASTIGO, VIGENTE)
-        for periodo in (f"{desde:%Y-%m}", f"{inicio_mes:%Y-%m}")
-        if periodo >= RECUPERO_CORREO_DESDE
-    }
+    desde, periodos = recupero_correo.meses_vigentes(hoy or date.today())
+    inicio = RECUPERO_CORREO_DESDE[CARTERA]
+    esperados = {(tipo, periodo) for tipo in (CASTIGO, VIGENTE) for periodo in periodos if periodo >= inicio}
 
     salida: dict[tuple[str, str], dict] = {}
     for correo in buscar_correos(buzon, desde, "tanner"):  # del mas nuevo al mas antiguo
         if not es_correo_recupero(correo):
             continue
         for clave, archivo in _leer_correo(buzon, correo).items():
-            if clave[1] >= RECUPERO_CORREO_DESDE:
+            if clave[1] >= inicio:
                 salida.setdefault(clave, archivo)
         if esperados <= salida.keys():
             break
@@ -268,21 +252,8 @@ def guardar(recupero: dict[tuple[str, str], dict]) -> tuple[int, int]:
                 pagos += nuevos
                 if nuevos:
                     logger.info("recupero_tanner: %s %s, %s pagos ('%s')", tipo, periodo, nuevos, archivo["archivo"])
-                if tipo != CASTIGO:
-                    continue
-                valor = _valor(archivo["pagos"])
-                cur.execute(
-                    """
-                    UPDATE dbo.procuradores_metas
-                    SET logro_manual = ?, actualizado_por = NULL, actualizado_en = SYSDATETIME()
-                    WHERE periodo = ? AND cartera = ? AND variable = ?
-                      AND (logro_manual IS NULL OR logro_manual <> ?)
-                    """,
-                    (valor, periodo, CARTERA, VARIABLE, valor),
-                )
-                if cur.rowcount > 0:
-                    metas += cur.rowcount
-                    logger.info("recupero_tanner: %s = %s MM$ ('%s')", periodo, valor, archivo["asunto"])
+                if tipo == CASTIGO:
+                    metas += recupero_correo.actualizar_meta(cur, CARTERA, periodo, _valor(archivo["pagos"]), archivo["asunto"])
             cn.commit()
         except Exception:
             cn.rollback()
@@ -290,32 +261,8 @@ def guardar(recupero: dict[tuple[str, str], dict]) -> tuple[int, int]:
     return pagos, metas
 
 
-def _programada(ahora: datetime) -> datetime:
-    """Ultima pasada que correspondia hasta ahora: hoy a la HORA, o ayer si todavia no es la hora."""
-    hoy = datetime.combine(ahora.date(), HORA)
-    return hoy if ahora >= hoy else hoy - timedelta(days=1)
-
-
-def _ciclo() -> None:
-    hecha: datetime | None = None
-    while True:
-        espera = ESPERA
-        pendiente = _programada(datetime.now())
-        if hecha != pendiente:
-            try:
-                guardar(obtener_recupero())
-                hecha = pendiente
-            except Exception as exc:  # la pasada del dia no se da por hecha hasta que resulta
-                logger.warning("recupero_tanner: %s", exc)
-                espera = REINTENTO
-        time.sleep(espera)
-
-
 def iniciar() -> None:
-    load_env_files()
-    if os.getenv("RECUPERO_TANNER", "1").strip().lower() in ("0", "false", "no"):
-        return
-    threading.Thread(target=_ciclo, name="recupero_tanner", daemon=True).start()
+    recupero_correo.iniciar("recupero_tanner", HORA, lambda: guardar(obtener_recupero()))
 
 
 if __name__ == "__main__":

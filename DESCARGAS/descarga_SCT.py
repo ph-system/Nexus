@@ -137,6 +137,10 @@ BENCH_SC_CASTIGO_TEL_PATTERN = (
     os.getenv("BENCH_SC_CASTIGO_TEL_PATTERN", "").strip()
     or "*PHOENIX (TELEFONIA)_BENCH_CASTIGO*.xlsx"
 )
+# Base Anticipa telefonia (factura SC Telefonia, ETL/etl_bench_anticipa_tel.py).
+# Carpeta del visor donde se sube (ej. "📁 EXTRAS"). Si no esta en el .env,
+# la descarga de Anticipa se omite: una carpeta equivocada detendria todas las descargas.
+VISOR_CARPETA_ANTICIPA_TEL = os.getenv("VISOR_CARPETA_ANTICIPA_TEL", "").strip()
 
 
 def texto_desde_patron(nombre_variable: str, patron: str) -> str:
@@ -265,6 +269,28 @@ DESCARGAS = [
         "fin_de_mes":
             True,
     },
+
+    # Base Anticipa telefonia: YYYYMMDD_BASE ANTICIPA (YYYYMM)_PHOENIX (TELEFONIA).
+    *(
+        [
+            {
+                "nombre":
+                    "BASE ANTICIPA - TELEFONIA",
+
+                "carpeta_visor":
+                    VISOR_CARPETA_ANTICIPA_TEL,
+
+                # El nombre trae el periodo entre medio ("BASE ANTICIPA (202611)_PHOENIX
+                # (TELEFONIA)"), asi que en el visor se busca por su inicio fijo. Se baja la
+                # carga mas reciente; el ETL decide por la FECHA de los datos.
+                "patron_archivo":
+                    os.getenv("VISOR_PATRON_ANTICIPA_TEL", "").strip()
+                    or "BASE ANTICIPA",
+            }
+        ]
+        if VISOR_CARPETA_ANTICIPA_TEL
+        else []
+    ),
 
     {
         "nombre":

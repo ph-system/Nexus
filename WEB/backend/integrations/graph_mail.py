@@ -99,8 +99,8 @@ def _mensajes_url(buzon: str) -> str:
     return f"{GRAPH_USERS}/{quote(buzon, safe='@.')}/messages"
 
 
-def buscar_correos(buzon: str, desde: date, texto_asunto: str) -> list[dict]:
-    """Correos con adjuntos recibidos desde esa fecha cuyo asunto contiene el texto, del mas nuevo al mas antiguo."""
+def buscar_correos(buzon: str, desde: date, texto_asunto: str, con_adjuntos: bool = True) -> list[dict]:
+    """Correos recibidos desde esa fecha cuyo asunto contiene el texto, del mas nuevo al mas antiguo."""
     texto = texto_asunto.replace("'", "''")
     params = {
         "$filter": f"receivedDateTime ge {desde.isoformat()}T00:00:00Z and contains(subject,'{texto}')",
@@ -108,7 +108,14 @@ def buscar_correos(buzon: str, desde: date, texto_asunto: str) -> list[dict]:
         "$select": "id,subject,receivedDateTime,from,hasAttachments",
         "$top": 50,
     }
-    return [m for m in _graph_lista(_mensajes_url(buzon), params) if m.get("hasAttachments")]
+    correos = _graph_lista(_mensajes_url(buzon), params)
+    return [m for m in correos if m.get("hasAttachments")] if con_adjuntos else correos
+
+
+def leer_cuerpo(buzon: str, mensaje_id: str) -> str:
+    """Cuerpo del correo en HTML."""
+    body = _graph_get(f"{_mensajes_url(buzon)}/{mensaje_id}", {"$select": "body"}).json()
+    return body["body"]["content"]
 
 
 def listar_adjuntos(buzon: str, mensaje_id: str) -> list[dict]:
