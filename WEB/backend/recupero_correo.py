@@ -47,12 +47,14 @@ def meses_vigentes(hoy: date) -> tuple[date, list[str]]:
 
 
 def actualizar_meta(cur, cartera: str, periodo: str, valor: Decimal, origen: str) -> int:
-    """Logro de recupero de la cartera, solo si cambio. No crea metas. Devuelve cuantas filas cambio."""
+    """Logro de recupero de la cartera, solo si cambio. No crea metas. Devuelve cuantas filas cambio.
+    No toca un logro que ingreso una persona en la web (actualizado_por con usuario): ese es el cierre del mes."""
     cur.execute(
         """
         UPDATE dbo.procuradores_metas
         SET logro_manual = ?, actualizado_por = NULL, actualizado_en = SYSDATETIME()
         WHERE periodo = ? AND cartera = ? AND variable = 'recupero'
+          AND actualizado_por IS NULL
           AND (logro_manual IS NULL OR logro_manual <> ?)
         """,
         (valor, periodo, cartera, valor),

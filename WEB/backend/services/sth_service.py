@@ -33,6 +33,22 @@ PRODUCT_CONFIG = {
         "empresa": "PHOENIX TC",
         "ciclos": [0, 99],
     },
+    # Desde diciembre 2026: carteras digitales, todos los ciclos en un tramo y sin meta (solo se informa la
+    # contencion). producto_cliente None = todas las operaciones de la empresa.
+    "hipotecario_digital": {
+        "nombre_meta": "Hipoteca Digital",
+        "producto_cliente": None,
+        "empresa": "PHOENIX DIGITAL HIPOTECARIO",
+        "ciclos": [99],
+        "sin_meta": True,
+    },
+    "consumo_digital": {
+        "nombre_meta": "Consumo Digital",
+        "producto_cliente": None,
+        "empresa": "PHOENIX DIGITAL",
+        "ciclos": [99],
+        "sin_meta": True,
+    },
     # Desde octubre 2026: la cartera 'Grupal' de todos los productos se mide junta.
     "multiproducto": {
         "nombre_meta": "Multiproducto Grupal",
@@ -43,13 +59,26 @@ PRODUCT_CONFIG = {
 }
 
 PRODUCT_ORDER = ["hipotecario", "consumo", "pyme", "tarjeta"]
+PRODUCTOS_DIGITALES = ["hipotecario_digital", "consumo_digital"]
 GENERAL_PRODUCT_ORDER = {
     "hipotecario": 1,
     "consumo": 2,
     "pyme": 3,
     "tarjeta": 4,
-    "multiproducto": 5,
+    "hipotecario_digital": 5,
+    "consumo_digital": 6,
+    "multiproducto": 7,
 }
+
+# Nombre con que el carterizado trae la cartera sin ejecutivo (el 'Grupal'); desde diciembre 2026, 'Equipo Apoyo'.
+NOMBRES_GRUPAL = ("Grupal", "Equipo Apoyo")
+
+
+def _ejecutivo_sql(alias: str) -> str:
+    """Ejecutivo del carterizado en SQL: vacio o un nombre de NOMBRES_GRUPAL -> 'Grupal'."""
+    nombre = f"NULLIF(LTRIM(RTRIM({alias}.ejecutivo)), '')"
+    grupal = ", ".join(f"'{n}'" for n in NOMBRES_GRUPAL)
+    return f"CASE WHEN {nombre} IS NULL OR {nombre} IN ({grupal}) THEN 'Grupal' ELSE {nombre} END"
 
 # Reglas que rigen desde este periodo:
 #  - Tarjeta solo ciclos 1 a 4, en un unico tramo 'Multiciclo' (sin Ciclo 0).
@@ -68,12 +97,40 @@ CUMPLIMIENTO_FIJO = {
 }
 
 
+# Desde diciembre 2026: carteras digitales (sin meta) y Pyme en un solo tramo, ciclos 0 a 3.
+REGLAS_DIGITAL_DESDE = "2026-12-01"
+PYME_CICLOS_MULTICICLO = (0, 3)
+DIGITAL_CICLOS = (0, 99)
+
+
 def _reglas_multiproducto(periodo: str) -> bool:
     return str(periodo)[:10] >= REGLAS_MULTIPRODUCTO_DESDE
 
 
+def _reglas_digital(periodo: str) -> bool:
+    return str(periodo)[:10] >= REGLAS_DIGITAL_DESDE
+
+
 def _productos_del_periodo(periodo: str) -> list[str]:
-    return PRODUCT_ORDER + ["multiproducto"] if _reglas_multiproducto(periodo) else PRODUCT_ORDER
+    if not _reglas_multiproducto(periodo):
+        return PRODUCT_ORDER
+    digitales = PRODUCTOS_DIGITALES if _reglas_digital(periodo) else []
+    return PRODUCT_ORDER + digitales + ["multiproducto"]
+
+
+def _sin_meta(product_key: str) -> bool:
+    return bool(PRODUCT_CONFIG[product_key].get("sin_meta"))
+
+
+def _multiciclo(product_key: str, periodo: str) -> tuple[int, int] | None:
+    """(ciclo desde, ciclo hasta) de los productos que se miden en un solo tramo 'Multiciclo' (ciclo 99)."""
+    if product_key == "tarjeta" and _reglas_multiproducto(periodo):
+        return TARJETA_CICLOS_MULTIPRODUCTO
+    if product_key == "pyme" and _reglas_digital(periodo):
+        return PYME_CICLOS_MULTICICLO
+    if product_key in PRODUCTOS_DIGITALES:
+        return DIGITAL_CICLOS
+    return None
 
 
 def _producto_grupal(periodo: str) -> str:
@@ -187,14 +244,17 @@ def _vigencias(periodo: str) -> dict[tuple[str, str], dict]:
     return cached(("sth", "vigencias", periodo), cargar)
 
 
-def _producto_de(producto_cliente, empresa) -> str | None:
-    """Producto de PRODUCT_CONFIG de una operacion del bench (SQL Server compara sin mayusculas ni espacios finales)."""
+def _producto_de(producto_cliente, empresa, periodo: str) -> str | None:
+    """Producto del periodo de una operacion del bench (SQL Server compara sin mayusculas ni espacios finales).
+    Un producto sin producto_cliente toma todas las operaciones de su empresa."""
     norm = lambda value: str(value or "").strip().upper()
-    return next(
-        (key for key, cfg in PRODUCT_CONFIG.items()
-         if key != "multiproducto" and norm(cfg["producto_cliente"]) == norm(producto_cliente) and norm(cfg["empresa"]) == norm(empresa)),
-        None,
-    )
+    for key in _productos_del_periodo(periodo):
+        cfg = PRODUCT_CONFIG[key]
+        if key == "multiproducto" or norm(cfg["empresa"]) != norm(empresa):
+            continue
+        if cfg["producto_cliente"] is None or norm(cfg["producto_cliente"]) == norm(producto_cliente):
+            return key
+    return None
 
 
 def _fotos_operaciones(periodo: str) -> list[dict]:
@@ -214,7 +274,7 @@ def _fotos_operaciones(periodo: str) -> list[dict]:
         """
         filas = []
         for r in run_query(sql, (periodo,)):
-            producto = _producto_de(r.get("producto_cliente"), r.get("empresa"))
+            producto = _producto_de(r.get("producto_cliente"), r.get("empresa"), periodo)
             if producto is None or r.get("ciclo") is None:
                 continue
             ciclo = int(r["ciclo"])
@@ -351,9 +411,12 @@ def _tramo_meta(product_key: str, ciclo: int, periodo: str) -> str:
     """Nombre del tramo que se muestra. El cruce con las metas usa el tramo de la tabla."""
     if product_key == "multiproducto":
         return f"Ciclos {MULTIPRODUCTO_CICLOS[0]} a {MULTIPRODUCTO_CICLOS[1]}"
+    if product_key in PRODUCTOS_DIGITALES:
+        return "Todos los ciclos"
+    rango = _multiciclo(product_key, periodo)
+    if rango:
+        return f"Ciclos {rango[0]} a {rango[1]}"
     if product_key == "tarjeta":
-        if _reglas_multiproducto(periodo):
-            return f"Ciclos {TARJETA_CICLOS_MULTIPRODUCTO[0]} a {TARJETA_CICLOS_MULTIPRODUCTO[1]}"
         if ciclo == 0:
             return "Ciclo 0"
         return "Multiciclo"
@@ -370,14 +433,23 @@ def _build_detail_for_product(
     if productos_con_ciclo is None:
         productos_con_ciclo = _products_with_cycle_config(periodo)
 
+    ejecutivo_sql = _ejecutivo_sql("c")
+    rango_multiciclo = _multiciclo(product_key, periodo)
+
     if product_key == "multiproducto":
-        # Cartera 'Grupal' de los cuatro productos, ciclos 0 a 7, medida contra una sola meta.
-        pares = [
-            (cfg["producto_cliente"], cfg["empresa"])
-            for key, cfg in PRODUCT_CONFIG.items()
-            if key != "multiproducto"
+        # Cartera 'Grupal' de todos los productos del periodo, ciclos 0 a 7, medida contra una sola meta.
+        productos = [key for key in _productos_del_periodo(periodo) if key != "multiproducto"]
+        pares_sql = " OR ".join(
+            "(b.fld_Empresa = ?)" if PRODUCT_CONFIG[key]["producto_cliente"] is None
+            else "(b.[fld_Producto cliente] = ? AND b.fld_Empresa = ?)"
+            for key in productos
+        )
+        valores_pares = [
+            valor
+            for key in productos
+            for valor in (PRODUCT_CONFIG[key]["producto_cliente"], PRODUCT_CONFIG[key]["empresa"])
+            if valor is not None
         ]
-        pares_sql = " OR ".join("(b.[fld_Producto cliente] = ? AND b.fld_Empresa = ?)" for _ in pares)
         sql = f"""
         WITH base AS (
             SELECT
@@ -394,7 +466,7 @@ def _build_detail_for_product(
             )
               AND ({pares_sql})
               AND CAST(b.fld_Ciclo AS INT) BETWEEN ? AND ?
-              AND ISNULL(NULLIF(LTRIM(RTRIM(c.ejecutivo)), ''), 'Grupal') = 'Grupal'
+              AND {ejecutivo_sql} = 'Grupal'
         )
         SELECT
             'Grupal' AS ejecutivo,
@@ -414,24 +486,26 @@ def _build_detail_for_product(
         """
         params = [
             periodo, periodo, periodo,
-            *[valor for par in pares for valor in par],
+            *valores_pares,
             *MULTIPRODUCTO_CICLOS,
             periodo, config["nombre_meta"], MULTIPRODUCTO_TRAMO,
         ]
         rows = run_query(sql, tuple(params))
-    elif product_key == "tarjeta":
-        if _reglas_multiproducto(periodo):
+    elif product_key == "tarjeta" or rango_multiciclo:
+        # Un solo tramo 'Multiciclo' (tarjeta desde octubre 2026, pyme y digitales desde diciembre 2026).
+        if rango_multiciclo:
             ciclo_sql = "99"
             tramo_sql = "'Multiciclo'"
-            filtro_ciclo = f"CAST(b.fld_Ciclo AS INT) BETWEEN {TARJETA_CICLOS_MULTIPRODUCTO[0]} AND {TARJETA_CICLOS_MULTIPRODUCTO[1]}"
+            filtro_ciclo = f"CAST(b.fld_Ciclo AS INT) BETWEEN {rango_multiciclo[0]} AND {rango_multiciclo[1]}"
         else:
             ciclo_sql = "CASE WHEN CAST(b.fld_Ciclo AS INT) = 0 THEN 0 ELSE 99 END"
             tramo_sql = "CASE WHEN CAST(b.fld_Ciclo AS INT) = 0 THEN 'Ciclo 0' ELSE 'Multiciclo' END"
             filtro_ciclo = "(CAST(b.fld_Ciclo AS INT) = 0 OR CAST(b.fld_Ciclo AS INT) BETWEEN 1 AND 6)"
+        filtro_producto = "" if config["producto_cliente"] is None else "AND b.[fld_Producto cliente] = ?"
         sql = f"""
         WITH base AS (
             SELECT
-                ISNULL(NULLIF(LTRIM(RTRIM(c.ejecutivo)), ''), 'Grupal') AS ejecutivo,
+                {ejecutivo_sql} AS ejecutivo,
                 {ciclo_sql} AS ciclo,
                 {tramo_sql} AS tramo,
                 CAST(b.fld_Contenido AS INT) AS contenido,
@@ -445,7 +519,7 @@ def _build_detail_for_product(
                 FROM dbo.tmp_bench_STH t
                 WHERE t.fecha_carga BETWEEN ? AND EOMONTH(?)
             )
-              AND b.[fld_Producto cliente] = ?
+              {filtro_producto}
               AND b.fld_Empresa = ?
               AND {filtro_ciclo}
         )
@@ -465,7 +539,11 @@ def _build_detail_for_product(
          AND m.activo = 1
         GROUP BY base.ejecutivo, base.ciclo, base.tramo, m.meta_contenido_pct, m.ponderador_nivel_1_pct
         """
-        params = [periodo, periodo, periodo, config["producto_cliente"], config["empresa"], periodo, config["nombre_meta"]]
+        params = [
+            periodo, periodo, periodo,
+            *([] if config["producto_cliente"] is None else [config["producto_cliente"]]),
+            config["empresa"], periodo, config["nombre_meta"],
+        ]
         rows = run_query(sql, tuple(params))
     else:
         ciclo_marks = ",".join("?" for _ in ciclos)
@@ -473,9 +551,9 @@ def _build_detail_for_product(
         params_exec: list[str] = []
 
         if product_key in productos_con_ciclo:
-            extra_cycle_exec_filter = """
+            extra_cycle_exec_filter = f"""
             AND (
-                ISNULL(NULLIF(LTRIM(RTRIM(c.ejecutivo)), ''), 'Grupal') = 'Grupal'
+                {ejecutivo_sql} = 'Grupal'
                 OR EXISTS (
                     SELECT 1
                     FROM dbo.sth_ejecutivos_ciclo ec
@@ -483,7 +561,7 @@ def _build_detail_for_product(
                         AND ec.producto = ?
                         AND ec.ciclo = CAST(b.fld_Ciclo AS INT)
                         AND LTRIM(RTRIM(ec.ejecutivo)) =
-                            ISNULL(NULLIF(LTRIM(RTRIM(c.ejecutivo)), ''), 'Grupal')
+                            {ejecutivo_sql}
                         AND ec.activo = 1
                 )
             )
@@ -493,7 +571,7 @@ def _build_detail_for_product(
         sql = f"""
         WITH base AS (
             SELECT
-                ISNULL(NULLIF(LTRIM(RTRIM(c.ejecutivo)), ''), 'Grupal') AS ejecutivo,
+                {ejecutivo_sql} AS ejecutivo,
                 CAST(b.fld_Ciclo AS INT) AS ciclo,
                 CAST(b.fld_Contenido AS INT) AS contenido,
                 CAST(b.[fld_MM$ Monto] AS FLOAT) AS monto
@@ -545,6 +623,8 @@ def _build_detail_for_product(
         pct = _safe_div(saldo, deuda)
         meta = float(row.get("meta_contenido_pct") or 0)
         ponderador = float(row.get("ponderador_nivel_1_pct") or 0)
+        # Productos sin meta: solo se informa la contencion; meta y cumplimiento quedan vacios.
+        cumplimiento = None if _sin_meta(product_key) else _cumplimiento_meta(pct, meta)
 
         detail_rows.append(
             {
@@ -556,10 +636,10 @@ def _build_detail_for_product(
                 "deuda_asignada": deuda,
                 "saldo_contenido": saldo,
                 "porcentaje_contenido": pct,
-                "meta_contenido_pct": meta,
-                "ponderador_nivel_1_pct": ponderador,
-                "cumplimiento_meta": _cumplimiento_meta(pct, meta),
-                "cumplimiento_final": _cumplimiento_meta(pct, meta),
+                "meta_contenido_pct": None if _sin_meta(product_key) else meta,
+                "ponderador_nivel_1_pct": None if _sin_meta(product_key) else ponderador,
+                "cumplimiento_meta": cumplimiento,
+                "cumplimiento_final": cumplimiento,
             }
         )
 
@@ -758,7 +838,7 @@ def get_filter_values(periodo: str | None = None) -> dict:
         "ejecutivos": ejecutivos,
         "productos": PRODUCT_ORDER,
         "productos_detalle": productos_detalle,
-        "ciclos": list(range(0, 7)),
+        "ciclos": list(range(0, 8)),
         "ultimas_gestiones": ultimas_gestiones,
         "mejores_gestiones": mejores_gestiones,
     }
@@ -796,6 +876,7 @@ def get_detail_view(filters: dict) -> list[dict]:
         if ejecutivo_filter:
             rows = [r for r in rows if (r.get("ejecutivo") or "").strip().lower() == ejecutivo_filter]
 
+        sin_meta = _sin_meta(product)
         cycle_totals: list[dict] = []
         grouped: dict[int, dict] = {}
         # La deuda del grupal viene repetida en cada integrante: se suma una sola vez por ciclo.
@@ -844,7 +925,7 @@ def get_detail_view(filters: dict) -> list[dict]:
         for ciclo in sorted(grouped.keys()):
             item = grouped[ciclo]
             pct = _safe_div(item["saldo_contenido"], item["deuda_asignada"])
-            cumplimiento_meta = _cumplimiento_meta(pct, item["meta_contenido_pct"])
+            cumplimiento_meta = None if sin_meta else _cumplimiento_meta(pct, item["meta_contenido_pct"])
             cycle_totals.append(
                 {
                     "ciclo": ciclo,
@@ -852,8 +933,8 @@ def get_detail_view(filters: dict) -> list[dict]:
                     "deuda_asignada": item["deuda_asignada"],
                     "saldo_contenido": item["saldo_contenido"],
                     "porcentaje_contenido": pct,
-                    "meta_contenido_pct": item["meta_contenido_pct"],
-                    "ponderador_nivel_1_pct": item["ponderador_nivel_1_pct"],
+                    "meta_contenido_pct": None if sin_meta else item["meta_contenido_pct"],
+                    "ponderador_nivel_1_pct": None if sin_meta else item["ponderador_nivel_1_pct"],
                     "cumplimiento_meta": cumplimiento_meta,
                     "cumplimiento_final": cumplimiento_meta,
                 }
@@ -873,6 +954,9 @@ def get_detail_view(filters: dict) -> list[dict]:
 
         for row_exec in by_ejecutivo.values():
             ciclos_data = list(row_exec["ciclos"].values())
+            if sin_meta:
+                row_exec["cumplimiento_final"] = None
+                continue
             if not ciclos_data:
                 row_exec["cumplimiento_final"] = 0.0
                 continue
@@ -937,6 +1021,8 @@ def get_detail_view(filters: dict) -> list[dict]:
             suma_final_ponderada += float(row_exec.get("cumplimiento_final") or 0) * deuda_ref
 
         total_cumplimiento_final = (suma_final_ponderada / deuda_total_final) if deuda_total_final else 0.0
+        if sin_meta:
+            total_cumplimiento_final = None
 
         for item in cycle_totals:
             item["cumplimiento_final"] = total_cumplimiento_final
@@ -1181,6 +1267,8 @@ def get_general_view(filters: dict) -> list[dict]:
                     "consumo": None,
                     "pyme": None,
                     "tarjeta": None,
+                    "hipotecario_digital": None,
+                    "consumo_digital": None,
                     "multiproducto": None,
                     "cumplimiento_final": 0.0,
                     "producto_trabajado": "",
@@ -1190,7 +1278,7 @@ def get_general_view(filters: dict) -> list[dict]:
                 },
             )
 
-            current[product] = float(row["cumplimiento_final"])
+            current[product] = None if row["cumplimiento_final"] is None else float(row["cumplimiento_final"])
             # Se acumula por producto: el ejecutivo puede ver varios ciclos del mismo producto.
             acc = current.setdefault("_productos", {}).setdefault(
                 product,
@@ -1199,7 +1287,7 @@ def get_general_view(filters: dict) -> list[dict]:
             acc["deuda"] += float(row["deuda_asignada"] or 0)
             acc["ciclos"].append((int(row["ciclo"]), row["tramo"]))
             acc["grupal"] = bool(row.get("grupal"))
-            acc["cumplimiento_final"] = float(row["cumplimiento_final"])
+            acc["cumplimiento_final"] = current[product]
             if row.get("compartida"):
                 acc["cartera_de"] = row["cartera_de"]
             if row.get("fecha_foto"):
@@ -1236,8 +1324,8 @@ def get_general_view(filters: dict) -> list[dict]:
                 for p, v in sorted(vigentes.items(), key=lambda kv: kv[1]["desde"])
             ]
         else:
-            # Producto trabajado: el de mayor deuda asignada.
-            product = max(productos, key=lambda p: productos[p]["deuda"])
+            # Producto trabajado: el de mayor deuda asignada, prefiriendo los que tienen meta.
+            product = max(productos, key=lambda p: (productos[p]["cumplimiento_final"] is not None, productos[p]["deuda"]))
             current["cumplimiento_final"] = productos[product]["cumplimiento_final"]
         acc = productos[product]
         current["producto_trabajado"] = product
@@ -1267,6 +1355,9 @@ def get_general_view(filters: dict) -> list[dict]:
         else:
             piezas = [(r["producto_trabajado"], productos[r["producto_trabajado"]])]
         for product, acc in piezas:
+            # Los productos sin meta (digitales) no entran al cumplimiento total.
+            if acc["cumplimiento_final"] is None:
+                continue
             if acc["grupal"]:
                 clave = ("grupal", product, _tramo(product, acc))
             else:
@@ -1285,6 +1376,8 @@ def get_general_view(filters: dict) -> list[dict]:
             "consumo": None,
             "pyme": None,
             "tarjeta": None,
+            "hipotecario_digital": None,
+            "consumo_digital": None,
             "multiproducto": None,
             "cumplimiento_final": (total_cumpl / total_deuda) if total_deuda else 0.0,
             "producto_trabajado": "",
@@ -1299,14 +1392,7 @@ def _bloque_operacion(row: dict, periodo: str, productos_con_ciclo: set[str], ci
     """(producto, ciclo) del bloque de la vista desglosada en que suma la operacion, con las mismas reglas
     que _build_detail_for_product y get_detail_view. None si no suma en ninguno."""
     multiproducto = _reglas_multiproducto(periodo)
-    # SQL Server compara sin distinguir mayusculas ni espacios finales: aca igual.
-    norm = lambda value: str(value or "").strip().upper()
-    producto = next(
-        (key for key, cfg in PRODUCT_CONFIG.items()
-         if key != "multiproducto"
-         and norm(cfg["producto_cliente"]) == norm(row["producto_cliente"]) and norm(cfg["empresa"]) == norm(row["empresa"])),
-        None,
-    )
+    producto = _producto_de(row["producto_cliente"], row["empresa"], periodo)
     if producto is None or row["ciclo"] is None:
         return None
     ciclo = int(row["ciclo"])
@@ -1315,9 +1401,10 @@ def _bloque_operacion(row: dict, periodo: str, productos_con_ciclo: set[str], ci
         return ("multiproducto", 0) if MULTIPRODUCTO_CICLOS[0] <= ciclo <= MULTIPRODUCTO_CICLOS[1] else None
     if grupal and (multiproducto or producto in ("hipotecario", "consumo")):
         return None
+    rango = _multiciclo(producto, periodo)
+    if rango:
+        return (producto, 99) if rango[0] <= ciclo <= rango[1] else None
     if producto == "tarjeta":
-        if multiproducto:
-            return ("tarjeta", 99) if TARJETA_CICLOS_MULTIPRODUCTO[0] <= ciclo <= TARJETA_CICLOS_MULTIPRODUCTO[1] else None
         if ciclo == 0:
             return ("tarjeta", 0)
         return ("tarjeta", 99) if 1 <= ciclo <= 6 else None
@@ -1331,10 +1418,10 @@ def _bloque_operacion(row: dict, periodo: str, productos_con_ciclo: set[str], ci
 def get_operaciones_excel(filters: dict) -> list[dict]:
     """Operaciones del primer bench del mes que suman en la vista desglosada, con su bloque (producto y ciclo)."""
     periodo = _period_start(filters.get("periodo"))
-    sql = """
+    sql = f"""
     SELECT
         b.fld_Rut AS rut,
-        ISNULL(NULLIF(LTRIM(RTRIM(c.ejecutivo)), ''), 'Grupal') AS ejecutivo,
+        {_ejecutivo_sql("c")} AS ejecutivo,
         b.fld_Operaciones AS operacion,
         TRY_CAST(b.fld_Ciclo AS INT) AS ciclo,
         CAST(b.fld_Contenido AS INT) AS contenido,

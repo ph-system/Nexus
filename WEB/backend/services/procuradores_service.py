@@ -3,7 +3,7 @@
 Notificaciones, embargos, oficios e incautaciones salen del CRM judicial (otro servidor) para Santander Consumer
 y Tanner, y de la base PostgreSQL de la plataforma judicial (BD_HOST, tabla gestion_causa) para Forum.
 Recupero castigo y gestion judicial se ingresan a mano, salvo el recupero de Tanner y Santander Consumer desde
-RECUPERO_CORREO_DESDE: lo cargan recupero_tanner.py y recupero_sc.py desde el correo. Metas, pesos y logros manuales: dbo.procuradores_metas.
+RECUPERO_CORREO_DESDE (hasta RECUPERO_CORREO_HASTA): lo cargan recupero_tanner.py y recupero_sc.py desde el correo. Metas, pesos y logros manuales: dbo.procuradores_metas.
 
 Una meta con ejecutivo GRUPAL es de la cartera: su logro cuenta las gestiones de todos los usuarios de esa
 cartera y se aplica a cada uno de sus ejecutivos.
@@ -32,6 +32,12 @@ AUTOMATICAS = ("notificaciones", "embargos", "oficios", "incautaciones")
 MANUALES = ("recupero", "gestion_judicial")
 # Carteras cuyo recupero llega por correo y desde que periodo; octubre quedo como se ingreso a mano.
 RECUPERO_CORREO_DESDE = {"TANNER": "2026-11", "SANTANDER CONSUMER": "2026-11"}
+# Ultimo periodo cuyo logro sale del correo; despues se ingresa a mano, aunque el detalle se siga cargando.
+# SC desde dic-2026: logro manual (decision de la usuaria 2026-12-10).
+RECUPERO_CORREO_HASTA = {"SANTANDER CONSUMER": "2026-11"}
+# Carteras cuyo recupero del correo es solo el avance: el cierre del mes lo ingresa la usuaria en la web y desde ahi
+# el correo ya no lo cambia (decision de la usuaria 2026-12-10, Tanner).
+RECUPERO_CORREO_EDITABLE = {"TANNER"}
 ETIQUETAS = {
     "notificaciones": "Notificaciones",
     "embargos": "Embargos",
@@ -298,7 +304,14 @@ def _usuario_key(value: object) -> str:
 def es_recupero_correo(periodo: str, cartera: str, variable: str) -> bool:
     """El logro se carga desde el correo: no se ingresa a mano."""
     desde = RECUPERO_CORREO_DESDE.get(cartera)
-    return variable == "recupero" and desde is not None and periodo[:7] >= desde
+    hasta = RECUPERO_CORREO_HASTA.get(cartera)
+    return (variable == "recupero" and desde is not None and periodo[:7] >= desde
+            and (hasta is None or periodo[:7] <= hasta))
+
+
+def _recupero_bloqueado(periodo: str, cartera: str, variable: str) -> bool:
+    """El logro llega del correo y no se puede ingresar a mano."""
+    return es_recupero_correo(periodo, cartera, variable) and cartera not in RECUPERO_CORREO_EDITABLE
 
 
 def _rango(periodo: str) -> tuple[str, str]:
@@ -383,7 +396,8 @@ def _gestiones(periodo: str) -> tuple[list[dict], dict[str, str]]:
 
 _METAS_SQL = """
 SELECT cartera, ejecutivo, variable, usuario_crm, CAST(peso AS float) AS peso,
-       CAST(meta AS float) AS meta, CAST(logro_manual AS float) AS logro_manual
+       CAST(meta AS float) AS meta, CAST(logro_manual AS float) AS logro_manual,
+       CAST(CASE WHEN actualizado_por IS NULL THEN 0 ELSE 1 END AS bit) AS ingresado
 FROM dbo.procuradores_metas
 WHERE periodo = {periodo}
 """
@@ -498,7 +512,10 @@ def get_general(filters: dict) -> dict:  # sin cached_view: siempre con las gest
             {
                 **m,
                 "cartera_titulo": CARTERAS.get(m["cartera"], m["cartera"]),
-                "automatico": es_recupero_correo(periodo, m["cartera"], m["variable"]),
+                "automatico": _recupero_bloqueado(periodo, m["cartera"], m["variable"]),
+                # Se llena desde el correo, pero se puede ingresar el cierre (y entonces el correo no lo cambia).
+                "desde_correo": es_recupero_correo(periodo, m["cartera"], m["variable"])
+                and m["cartera"] in RECUPERO_CORREO_EDITABLE,
             }
             for m in metas
         ],
@@ -528,8 +545,9 @@ def get_detalle(filters: dict) -> list[dict]:  # sin cached_view: siempre con la
 
 def guardar_logros(periodo: str, valores: list[dict], user_id: int) -> None:
     """Guarda recupero y gestion judicial. Valor vacio = sin ingresar. Todo o nada.
-    El recupero que llega por correo se omite, para no pisarlo con lo que tenia abierto el formulario."""
-    valores = [v for v in valores if not es_recupero_correo(periodo, v["cartera"], v["variable"])]
+    El recupero que llega por correo se omite, para no pisarlo con lo que tenia abierto el formulario, salvo el de
+    RECUPERO_CORREO_EDITABLE: lo que se ingresa es el cierre (la pagina solo lo manda si se cambio)."""
+    valores = [v for v in valores if not _recupero_bloqueado(periodo, v["cartera"], v["variable"])]
     for item in valores:
         if item["variable"] not in MANUALES:
             raise ValueError(f"{item['variable']} no se ingresa a mano")

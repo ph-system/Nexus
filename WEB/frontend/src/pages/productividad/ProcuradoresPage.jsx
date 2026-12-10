@@ -183,10 +183,14 @@ export default function ProcuradoresPage() {
     setGuardando(true);
     setErrorLogros("");
     try {
-      const valores = metasManuales.filter((meta) => !meta.automatico).map((meta) => {
-        const texto = String(logros[claveLogro(meta)] ?? "").trim().replace(",", ".");
-        return { cartera: meta.cartera, ejecutivo: meta.ejecutivo, variable: meta.variable, valor: texto === "" ? null : Number(texto) };
-      });
+      const valores = metasManuales
+        .filter((meta) => !meta.automatico)
+        // El que llega del correo solo se manda si se cambio: al ingresarlo queda como cierre y el correo no lo pisa.
+        .filter((meta) => !meta.desde_correo || String(logros[claveLogro(meta)] ?? "").trim() !== String(meta.logro_manual ?? ""))
+        .map((meta) => {
+          const texto = String(logros[claveLogro(meta)] ?? "").trim().replace(",", ".");
+          return { cartera: meta.cartera, ejecutivo: meta.ejecutivo, variable: meta.variable, valor: texto === "" ? null : Number(texto) };
+        });
       if (valores.some((item) => item.valor !== null && !Number.isFinite(item.valor))) {
         throw new Error("Revisa los valores: deben ser números.");
       }
@@ -418,6 +422,11 @@ export default function ProcuradoresPage() {
                     onChange={(e) => setLogros((prev) => ({ ...prev, [claveLogro(meta)]: e.target.value }))}
                   />
                   {meta.automatico && <span className="pd-muted pd-small">Automático desde el correo</span>}
+                  {meta.desde_correo && (
+                    <span className="pd-muted pd-small">
+                      {meta.ingresado ? "Cierre ingresado" : "Avance del correo; ingresa el cierre del mes"}
+                    </span>
+                  )}
                 </td>
               </tr>
             ))}
