@@ -18,8 +18,8 @@ from services.excel_formato import (
 )
 from services.negocios_service import SIN_EJECUTIVO, get_conteo, get_detalle as get_negocios_detalle
 from services.sth_service import (
-    GENERAL_PRODUCT_ORDER, TRAMO_ORDER, _period_start, _reglas_multiproducto, get_detail_view, get_general_view,
-    get_operaciones_excel,
+    GENERAL_PRODUCT_ORDER, TRAMO_ORDER, _period_start, _reglas_digital, _reglas_multiproducto, _sin_meta, get_detail_view,
+    get_general_view, get_operaciones_excel,
 )
 
 
@@ -30,8 +30,11 @@ PRODUCTO_LABEL = {
     "consumo": "CONSUMO",
     "pyme": "PYME",
     "tarjeta": "TC",
+    "hipotecario_digital": "HIPOTECA DIGITAL",
+    "consumo_digital": "CONSUMO DIGITAL",
     "multiproducto": "MULTIPRODUCTO",
 }
+SIN_META = "SIN META"
 
 
 def _es_grupal(nombre) -> bool:
@@ -106,6 +109,21 @@ def _bloque(block: dict, top: int, multiproducto: bool) -> dict:
 
     datos = top + 2
     total = datos + len(filas)
+    if _sin_meta(block["producto"]):
+        # Sin meta (carteras digitales): solo deuda, saldo y % contenido; no hay cumplimiento.
+        grupos = [
+            (titulo, [
+                valor("DEUDA ASIG.", f"c{c}_deuda", MONEDA, total=totales[c]["deuda_asignada"] if con_grupal else "suma"),
+                valor("SALDO CONT.", f"c{c}_saldo", MONEDA, NARANJO,
+                      total=totales[c]["saldo_contenido"] if con_grupal else "suma"),
+                ratio("%CONT.", 1, 0, PCT2),
+            ])
+            for c, titulo in zip(ciclos, titulos)
+        ]
+        return {
+            "producto": block["producto"], "top": top, "total": total, "filas": filas, "grupos": grupos,
+            "con_grupal": con_grupal, "celda_final": {}, "sin_meta": True,
+        }
     grupos = [
         (titulo, [
             valor("DEUDA ASIG.", f"c{c}_deuda", MONEDA, total=totales[c]["deuda_asignada"] if con_grupal else "suma"),
@@ -138,6 +156,8 @@ def _grupos_principal(bloques: dict, filas: list[dict], datos: int, total: int, 
         if r == total:
             return (total_general.get("cumplimiento_final") or 0) / 100
         fila = filas[r - datos]
+        if fila["cumplimiento_final"] is None:
+            return SIN_META
         celda_final = bloques.get(fila["producto_trabajado"], {}).get("celda_final", {}).get(fila["ejecutivo"])
         return f"={celda_final}" if celda_final else 0
 
@@ -190,7 +210,11 @@ def build_excel(periodo: str | None) -> tuple:
         )
     for producto, bloque in bloques.items():
         ancho = 3 + sum(len(specs) for _, specs in bloque["grupos"])
-        celda(ws, bloque["titulo"], 2, f"DETALLE CUMPLIMIENTO {PRODUCTO_LABEL[producto]}", font=BLANCA, fill=AZUL, hasta_col=ancho)
+        titulo = (
+            f"DETALLE CONTENCIÓN {PRODUCTO_LABEL[producto]} ({SIN_META})" if bloque.get("sin_meta")
+            else f"DETALLE CUMPLIMIENTO {PRODUCTO_LABEL[producto]}"
+        )
+        celda(ws, bloque["titulo"], 2, titulo, font=BLANCA, fill=AZUL, hasta_col=ancho)
         tabla_cumplimiento(ws, bloque["top"], "PRODUCTO", PRODUCTO_LABEL[producto], bloque["filas"], bloque["grupos"])
 
     # Negocios del mes por ejecutivo y tipo, debajo de los cuadros por producto.
@@ -218,13 +242,15 @@ def build_excel(periodo: str | None) -> tuple:
         GENERAL_PRODUCT_ORDER.get(o["producto"], 99), TRAMO_ORDER.get(o["tramo"], 0), o["ejecutivo"], -o["deuda"],
         str(o["operacion"]),
     ))
+    # Desde diciembre 2026 el carterizado llama 'Equipo Apoyo' a la cartera grupal.
+    nombre_grupal = "EQUIPO APOYO" if _reglas_digital(periodo) else "GRUPAL"
     hoja_detalle(
         wb, "CONTENCION",
         [("PRODUCTO", 16, None), ("TRAMO", 14, None), ("EJECUTIVO", 24, None), ("RUT", 12, None), ("OPERACIÓN", 22, None),
          ("PRODUCTO CLIENTE", 16, None), ("CICLO", 8, None), ("DEUDA", 16, MONEDA), ("CONTENIDO", 11, None),
          ("SALDO CONT.", 16, MONEDA)],
         [
-            [PRODUCTO_LABEL[o["producto"]], o["tramo"], "GRUPAL" if _es_grupal(o["ejecutivo"]) else o["ejecutivo"],
+            [PRODUCTO_LABEL[o["producto"]], o["tramo"], nombre_grupal if _es_grupal(o["ejecutivo"]) else o["ejecutivo"],
              o["rut"], o["operacion"], o["producto_cliente"], o["ciclo_bench"], o["deuda"],
              "SI" if o["contenido"] else "NO", o["saldo_contenido"]]
             for o in operaciones

@@ -3,7 +3,8 @@
 Santander envia "Recupero judicial" al buzon (no todos los dias), con los datos en tablas dentro del cuerpo: el detalle
 de PH.LEGAL por operacion y el resumen por gestor. Un hilo lo revisa una vez al dia (HORA; y al iniciar) y guarda:
   - dbo.tmp_sc_recupero_judicial: una fila por pago de PH.LEGAL.
-  - dbo.procuradores_metas: la suma en MM$, sin decimales, como logro de SANTANDER CONSUMER / recupero.
+  - dbo.procuradores_metas: la suma en MM$, sin decimales, como logro de SANTANDER CONSUMER / recupero, solo hasta
+    RECUPERO_CORREO_HASTA (nov-2026). Desde dic-2026 ese logro se ingresa a mano y aqui solo se guarda el detalle.
 
 Reglas:
   - Asunto con "recupero judicial", enviado por Santander. Los reenvios internos repiten el mismo dato y no se leen; las
@@ -33,7 +34,7 @@ import recupero_correo
 from database import get_connection, load_env_files
 from integrations.graph_mail import buscar_correos, leer_cuerpo
 from recupero_correo import CorreoInvalido, normal, recibido, remitente
-from services.procuradores_service import RECUPERO_CORREO_DESDE, SANTANDER
+from services.procuradores_service import RECUPERO_CORREO_DESDE, SANTANDER, es_recupero_correo
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -226,7 +227,8 @@ def guardar(recupero: dict[str, dict]) -> tuple[int, int]:
                 if nuevos:
                     logger.info("recupero_sc: %s al %s, %s pagos", periodo, dato["corte"], nuevos)
                 pagos += nuevos
-                metas += recupero_correo.actualizar_meta(cur, SANTANDER, periodo, _valor(dato["pagos"]), dato["asunto"])
+                if es_recupero_correo(periodo, SANTANDER, "recupero"):  # despues de RECUPERO_CORREO_HASTA es manual
+                    metas += recupero_correo.actualizar_meta(cur, SANTANDER, periodo, _valor(dato["pagos"]), dato["asunto"])
             cn.commit()
         except Exception:
             cn.rollback()

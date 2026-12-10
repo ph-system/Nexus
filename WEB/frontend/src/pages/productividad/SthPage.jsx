@@ -26,6 +26,8 @@ const productLabel = {
   consumo: "Consumo",
   pyme: "Pyme",
   tarjeta: "TC",
+  hipotecario_digital: "Hipoteca Digital",
+  consumo_digital: "Consumo Digital",
   multiproducto: "Multiproducto",
 };
 
@@ -559,7 +561,10 @@ export default function SthPage() {
                   <div className="pd-subsection-head">
                     <h2 className="pd-section-title">{productLabel[block.producto] || block.producto}</h2>
                     <span className="pd-small pd-muted">
-                      Meta: {block.totales_por_ciclo.map((tot) => `${tot.tramo} ${formatPct(tot.meta_contenido_pct)}`).join(" · ")}
+                      {/* Carteras digitales: solo contencion, sin meta. */}
+                      {block.totales_por_ciclo.every((tot) => tot.meta_contenido_pct === null || tot.meta_contenido_pct === undefined)
+                        ? "Sin meta"
+                        : `Meta: ${block.totales_por_ciclo.map((tot) => `${tot.tramo} ${formatPct(tot.meta_contenido_pct)}`).join(" · ")}`}
                     </span>
                   </div>
                   <div className="pd-table-scroll">
