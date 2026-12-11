@@ -1,0 +1,151 @@
+/* Panel Apelación de Facturas (ApelacionNegocioPage.jsx). Usa las variables --pd-* de productividad.css. */
+
+/* ---- carga */
+.ap-subir {
+  display: grid;
+  grid-template-columns: minmax(180px, 220px) 1fr;
+  gap: var(--pd-space-3);
+  align-items: stretch;
+}
+
+.ap-subir-accion {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pd-space-3);
+}
+
+.ap-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  padding: 1.25rem 1rem;
+  border: 2px dashed #cbd5e1;
+  border-radius: 12px;
+  background: #f8fafc;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.ap-drop .bi {
+  font-size: 1.75rem;
+  color: #be123c;
+}
+
+.ap-drop:hover,
+.ap-drop:focus-visible,
+.ap-drop.is-over {
+  border-color: #be123c;
+  background: #fff1f2;
+  outline: none;
+}
+
+@media (max-width: 720px) {
+  .ap-subir { grid-template-columns: 1fr; }
+}
+
+/* ---- tarjetas */
+.ap-kpis {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.2fr) repeat(6, minmax(140px, 1fr));
+  gap: var(--pd-space-3);
+  margin-bottom: var(--pd-space-4);
+}
+
+.ap-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: var(--pd-space-3) var(--pd-space-4);
+  background: var(--pd-surface);
+  border: 1px solid var(--pd-border);
+  border-radius: 10px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+button.ap-kpi {
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+button.ap-kpi:hover,
+button.ap-kpi:focus-visible {
+  border-color: var(--pd-border-strong);
+  outline: none;
+}
+
+.ap-kpi.is-activo {
+  border-color: #be123c;
+  box-shadow: 0 0 0 2px rgba(190, 18, 60, 0.15);
+}
+
+.ap-kpi-total {
+  background: var(--pd-primary-soft);
+  border-color: var(--pd-primary-ring);
+}
+
+.ap-kpi-label {
+  font-size: 0.8rem;
+  color: var(--pd-text-muted);
+}
+
+.ap-kpi-value {
+  font-size: 1.6rem;
+  font-weight: 700;
+  color: var(--pd-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.ap-kpi-value-sm {
+  font-size: 1.15rem;
+}
+
+.ap-kpi-sub {
+  font-size: 0.78rem;
+  color: var(--pd-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1400px) {
+  .ap-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .ap-kpi-total { grid-column: 1 / -1; }
+}
+
+/* ---- tabla de casos */
+.ap-filtros {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pd-space-3);
+  margin-bottom: var(--pd-space-3);
+}
+
+.ap-filtros .form-select {
+  width: auto;
+  min-width: 220px;
+}
+
+.ap-nowrap {
+  white-space: nowrap;
+}
+
+.ap-motivo {
+  min-width: 320px;
+  white-space: normal;
+  font-size: 0.78rem;
+}
+
+.ap-fila-tenue td {
+  color: var(--pd-text-muted);
+}
+
+.ap-factura .pd-table {
+  max-width: 640px;
+}

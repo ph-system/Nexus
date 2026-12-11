@@ -14,9 +14,11 @@ from routers.administrativas import router as administrativas_router
 from routers.contactabilidad import router as contactabilidad_router
 from routers.datos import router as datos_router
 from routers.bench import router as bench_router
+from routers.apelaciones import router as apelaciones_router
 from routers.auth import router as auth_router
 from routers.bit_castigo import router as bit_castigo_router
 from routers.bit import router as bit_router
+from routers.carterizados import router as carterizados_router
 from routers.estrategia_asignacion import router as estrategia_asignacion_router
 from routers.facturas import router as facturas_router
 from routers.gm import router as gm_router
@@ -90,6 +92,7 @@ app.include_router(bit_castigo_router, prefix="/api/bit-castigo", tags=["bit-cas
 app.include_router(bit_router, prefix="/api/bit", tags=["bit"])
 # app.include_router(factura_router, prefix="/api/factura", tags=["factura"])
 app.include_router(facturas_router, prefix="/api/facturas", tags=["facturas"])
+app.include_router(apelaciones_router, prefix="/api/apelaciones", tags=["apelaciones"])
 app.include_router(la_araucana_router, prefix="/api/la-araucana", tags=["la-araucana"])
 app.include_router(sth_router, prefix="/api/sth", tags=["sth"])
 app.include_router(simulador_veritus_router, prefix="/api/simulador-veritus", tags=["simulador-veritus"])
@@ -100,4 +103,5 @@ app.include_router(administrativas_router, prefix="/api/administrativas", tags=[
 app.include_router(contactabilidad_router, prefix="/api/contactabilidad", tags=["contactabilidad"])
 app.include_router(estrategia_asignacion_router, prefix="/api/estrategia-asignacion", tags=["estrategia-asignacion"])
 app.include_router(rrhh_router, prefix="/api/rrhh", tags=["rrhh"])
+app.include_router(carterizados_router, prefix="/api/carterizados", tags=["carterizados"])
 app.include_router(datos_router, prefix="/api/datos", tags=["datos"])

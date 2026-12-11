@@ -10,6 +10,7 @@ import "./productividad.css";
 import "./pages/kpi/kpiOperacional.css";
 import "./pages/simuladores/simuladores.css";
 import "./pages/facturas/facturas.css";
+import "./pages/carterizados/carterizados.css";
 import App from "./App";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
