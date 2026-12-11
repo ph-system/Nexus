@@ -8,10 +8,13 @@ export const GLOBAL = "global";
 export const ADMIN = "admin";
 // Modulos que solo abre el super admin aunque se le asignen a otro usuario.
 export const SOLO_SUPER_ADMIN = ["rrhh"];
+// Paneles que no abren ni el rol admin ni el acceso global: solo el super admin y quien los tenga
+// asignados; solo el super admin los asigna (SOLO_ASIGNADOS en auth/permissions.py).
+export const SOLO_ASIGNADOS = ["carterizados"];
 const ROLES_ADMIN = ["super_admin", "admin"];
 
 export const ESPECIALES = [
-  { code: GLOBAL, titulo: "Acceso global", detalle: "Todos los paneles y módulos, incluidos los que se agreguen después. No incluye el Panel Admin." },
+  { code: GLOBAL, titulo: "Acceso global", detalle: "Todos los paneles y módulos, incluidos los que se agreguen después. No incluye el Panel Admin ni Carterizados." },
   { code: ADMIN, titulo: "Panel Admin", detalle: "Administrar usuarios y sus accesos." },
 ];
 
@@ -33,7 +36,8 @@ function tienePaginasPropias(code) {
 
 // Paneles en el orden del inicio, con sus modulos. simple = se asigna con un interruptor: sin submodulos,
 // o con uno solo y sin paginas propias (simuladores). Los accesos especiales (global, admin) no van aqui.
-export function armarPaneles(modules) {
+// esSuperAdmin: quien edita; si no lo es, los paneles SOLO_ASIGNADOS quedan bloqueados.
+export function armarPaneles(modules, esSuperAdmin = false) {
   const orden = ordenCatalogo();
   const especiales = new Set(ESPECIALES.map((e) => e.code));
   return modules
@@ -54,6 +58,8 @@ export function armarPaneles(modules) {
         propio,
         simple: modulos.length === 0 || (modulos.length === 1 && !propio),
         soloSuperAdmin: SOLO_SUPER_ADMIN.includes(panel.code),
+        soloAsignados: SOLO_ASIGNADOS.includes(panel.code),
+        bloqueado: SOLO_ASIGNADOS.includes(panel.code) && !esSuperAdmin,
       };
     })
     .sort((a, b) => (orden[a.code] ?? 999) - (orden[b.code] ?? 999) || a.titulo.localeCompare(b.titulo, "es"));
@@ -67,21 +73,23 @@ export function accesoEfectivo(rol, asignados, modules) {
     return todos;
   }
   SOLO_SUPER_ADMIN.forEach((code) => todos.delete(code));
-  if (ROLES_ADMIN.includes(rol)) {
-    return todos;
-  }
+  const reservados = new Set(modules.filter((m) => SOLO_ASIGNADOS.includes(m.code) || SOLO_ASIGNADOS.includes(m.parent_code)).map((m) => m.code));
+
   const acceso = new Set((asignados || []).filter((code) => todos.has(code)));
-  if (acceso.has(GLOBAL)) {
-    const salida = new Set(todos);
-    salida.delete(ADMIN);
-    acceso.forEach((code) => salida.add(code));
-    return salida;
-  }
   modules.forEach((m) => {
     if (m.parent_code && acceso.has(m.parent_code)) {
       acceso.add(m.code);
     }
   });
+
+  if (ROLES_ADMIN.includes(rol) || acceso.has(GLOBAL)) {
+    const salida = new Set([...todos].filter((code) => !reservados.has(code)));
+    if (!ROLES_ADMIN.includes(rol)) {
+      salida.delete(ADMIN);
+    }
+    acceso.forEach((code) => salida.add(code));
+    return salida;
+  }
   SOLO_SUPER_ADMIN.forEach((code) => acceso.delete(code));
   return acceso;
 }
@@ -105,6 +113,9 @@ export function resumenAccesos(rol, asignados, acceso, paneles) {
   const items = [];
   if (ROLES_ADMIN.includes(rol)) {
     items.push({ code: "_todo", etiqueta: rol === "super_admin" ? "Todo (super admin)" : "Todo (administrador)", completo: true });
+    if (rol !== "super_admin") {
+      items.push(...chipsSoloAsignados(paneles, set));
+    }
     return { items, paneles: paneles.filter((p) => accesoPanel(p, set)).length, modulos: contarModulos(paneles, set) };
   }
   if ((asignados || []).includes(GLOBAL)) {
@@ -113,7 +124,9 @@ export function resumenAccesos(rol, asignados, acceso, paneles) {
   if (set.has(ADMIN)) {
     items.push({ code: ADMIN, etiqueta: "Panel Admin", completo: true });
   }
-  if (!(asignados || []).includes(GLOBAL)) {
+  if ((asignados || []).includes(GLOBAL)) {
+    items.push(...chipsSoloAsignados(paneles, set));
+  } else {
     paneles.forEach((panel) => {
       const a = accesoPanel(panel, set);
       if (a) {
@@ -129,6 +142,13 @@ export function resumenAccesos(rol, asignados, acceso, paneles) {
     });
   }
   return { items, paneles: paneles.filter((p) => accesoPanel(p, set)).length, modulos: contarModulos(paneles, set) };
+}
+
+// Paneles SOLO_ASIGNADOS que abre quien ya tiene "Todo" (rol admin o acceso global): se asignan aparte.
+function chipsSoloAsignados(paneles, set) {
+  return paneles
+    .filter((panel) => panel.soloAsignados && accesoPanel(panel, set))
+    .map((panel) => ({ code: panel.code, etiqueta: tituloCorto(panel.titulo), completo: true }));
 }
 
 // Modulos que se pueden abrir (un panel simple cuenta como uno).

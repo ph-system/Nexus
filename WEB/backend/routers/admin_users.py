@@ -4,11 +4,12 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 
 from auth.dependencies import current_user, require_module
-from auth.permissions import effective_modules, module_tree
+from auth.permissions import effective_modules, module_tree, modulos_solo_asignados
 from auth.security import hash_password
 from repositories.users_repo import (
     change_user_modules,
     create_user,
+    get_modules_for_user,
     get_user_by_id,
     insert_audit,
     list_modules,
@@ -49,6 +50,14 @@ def _ensure_can_modify(target: dict | None, user: dict) -> None:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
     if str(target["role_code"]) in ROLES_PROTEGIDOS and user["role"] != "super_admin":
         raise HTTPException(status_code=403, detail="Solo super_admin puede modificar administradores")
+
+
+def _ensure_puede_asignar(user: dict, cambiados: set[str]) -> None:
+    """Los paneles SOLO_ASIGNADOS (Carterizados) solo los asigna o quita el super admin."""
+    if user["role"] == "super_admin":
+        return
+    if set(cambiados) & modulos_solo_asignados(module_tree()):
+        raise HTTPException(status_code=403, detail="Solo super_admin puede asignar o quitar el Panel Carterizados")
 
 
 def _es_uno_mismo(user_id: int, user: dict) -> bool:
@@ -122,6 +131,8 @@ def users_reset_password(user_id: int, user: dict = Depends(current_user)) -> di
     _ensure_can_modify(target, user)
     if _es_uno_mismo(user_id, user):
         raise HTTPException(status_code=400, detail="Para tu propia contraseña usa Cambiar contraseña")
+    _ensure_puede_asignar(user, set(payload.module_codes))
+
     temp_password = _temp_password()
     update_password(user_id, hash_password(temp_password), True)
     insert_audit(int(user["id"]), "USER_PASSWORD_RESET", "user", user_id, None)
@@ -194,6 +205,7 @@ def users_bulk_modules(payload: BulkUserModulesRequest, user: dict = Depends(cur
         raise HTTPException(status_code=400, detail="Indica al menos un módulo para agregar o quitar")
     for user_id in user_ids:
         _ensure_can_modify(get_user_by_id(user_id), user)
+    _ensure_puede_asignar(user, set(payload.add) | set(payload.remove))
 
     try:
         result = change_user_modules(user_ids, payload.add, payload.remove, int(user["id"]))
@@ -207,6 +219,8 @@ def users_bulk_modules(payload: BulkUserModulesRequest, user: dict = Depends(cur
 @router.put("/users/{user_id}/modules")
 def users_update_modules(user_id: int, payload: UpdateUserModulesRequest, user: dict = Depends(current_user)) -> dict:
     _ensure_can_modify(get_user_by_id(user_id), user)
+    antes = {m["code"] for m in get_modules_for_user(user_id)}
+    _ensure_puede_asignar(user, antes ^ set(payload.module_codes))
     try:
         set_user_modules(user_id, payload.module_codes, int(user["id"]))
     except ValueError as exc:

@@ -804,3 +804,90 @@ export async function downloadFacturaExcel(negocio, fecha) {
     `factura_${negocio}_${fecha || "fecha"}.xlsx`
   );
 }
+
+// ---------------------------------------------------------------- Panel Apelación de Facturas
+
+// Meses con factura cargada: [{ periodo: "YYYY-MM", archivo, filas, usuario, ts_carga }].
+export async function fetchApelacionPeriodos(negocio) {
+  return getFactura(`${API_BASE}/api/apelaciones/${negocio}/periodos`, "No se pudieron cargar los meses cargados");
+}
+
+export async function fetchApelacion(negocio, periodo) {
+  return getFactura(`${API_BASE}/api/apelaciones/${negocio}/${periodo}`, "No se pudo armar la apelación");
+}
+
+// Sube la factura del banco para el mes elegido ("YYYY-MM"); reemplaza la anterior de ese mes.
+export async function cargarApelacionFactura(negocio, periodo, archivo) {
+  const form = new FormData();
+  form.append("archivo", archivo);
+  form.append("periodo", periodo);
+  // Sin Content-Type: el navegador lo arma con el separador del formulario.
+  const res = await apiFetch(`${API_BASE}/api/apelaciones/${negocio}/cargar`, { method: "POST", body: form });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.detail || "No se pudo cargar la factura");
+  }
+  return body;
+}
+
+export async function downloadApelacionExcel(negocio, periodo) {
+  const nombre = { "itau-vv": "itau_vigente_vencida" }[negocio] || negocio;
+  return downloadExcelFile(`${API_BASE}/api/apelaciones/${negocio}/${periodo}/excel`, `apelacion_${nombre}_${periodo}.xlsx`);
+}
+
+// ---------------------------------------------------------------- Panel Carterizados
+
+// Carteras con sus columnas y sus ultimos meses cargados.
+export async function fetchCarterizadosResumen() {
+  const res = await apiFetch(`${API_BASE}/api/carterizados/resumen`);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.detail || "No se pudo cargar el estado de los carterizados");
+  }
+  return body;
+}
+
+// cartera: codigo ("" = reconocer por el nombre del archivo); mes: "YYYY-MM" ("" = el del Excel);
+// ejecutivos: { nombre en el archivo: nombre elegido }.
+async function postCarterizado(accion, { archivo, cartera = "", mes = "", ejecutivos = {} }) {
+  const form = new FormData();
+  form.append("archivo", archivo);
+  form.append("cartera", cartera || "");
+  form.append("mes", mes || "");
+  form.append("ejecutivos", JSON.stringify(ejecutivos || {}));
+  // Sin Content-Type: el navegador lo arma con el separador del formulario.
+  return apiFetch(`${API_BASE}/api/carterizados/${accion}`, { method: "POST", body: form });
+}
+
+// Valida el archivo sin cargarlo: conteos, avisos, ejecutivos y meses que se reemplazarian.
+export async function previsualizarCarterizado(params) {
+  const res = await postCarterizado("previsualizar", params);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.detail || "No se pudo validar el archivo");
+  }
+  return body;
+}
+
+// Reemplaza en la tabla de la cartera los meses del archivo (o el mes elegido).
+export async function cargarCarterizado(params) {
+  const res = await postCarterizado("cargar", params);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.detail || "No se pudo cargar el archivo");
+  }
+  return body;
+}
+
+export async function downloadCarterizadoRechazos(params) {
+  const res = await postCarterizado("rechazos", params);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body?.detail || "No se pudieron descargar los rechazos");
+  }
+  return { blob: await res.blob(), filename: `rechazos_${params.cartera}.xlsx` };
+}
+
+export async function downloadCarterizadoPlantilla(cartera) {
+  return downloadExcelFile(`${API_BASE}/api/carterizados/${cartera}/plantilla`, `plantilla_carterizado_${cartera}.xlsx`);
+}

@@ -1,0 +1,37 @@
+/* Panel Carterizados > Carga de carterizados */
+
+.ct-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 1.75rem 1rem;
+  border: 2px dashed #cbd5e1;
+  border-radius: 12px;
+  background: #f8fafc;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.ct-drop .bi {
+  font-size: 2rem;
+  color: #475569;
+}
+
+.ct-drop:hover,
+.ct-drop:focus-visible,
+.ct-drop.is-over {
+  border-color: #475569;
+  background: #f1f5f9;
+  outline: none;
+}
+
+.ct-detalle {
+  padding: 0.75rem 0.5rem 1rem;
+  white-space: normal;
+}
+
+.ct-detalle .form-select-sm {
+  min-width: 220px;
+}

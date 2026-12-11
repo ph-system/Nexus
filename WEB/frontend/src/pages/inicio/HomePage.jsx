@@ -17,6 +17,8 @@ const PANEL_STYLE = {
   orange: { color: "#ea580c", icon: "bi-calculator" },
   teal: { color: "#0d9488", icon: "bi-cash-coin" },
   danger: { color: "#dc2626", icon: "bi-shield-lock" },
+  slate: { color: "#475569", icon: "bi-cloud-upload" },
+  rose: { color: "#be123c", icon: "bi-file-earmark-check" },
 };
 
 const ROLE_LABEL = {

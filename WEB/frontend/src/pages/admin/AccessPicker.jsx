@@ -60,7 +60,7 @@ export function CopiarAccesos({ usuarios, excluirId, onCopiar }) {
 
 function PanelCard({ panel, seleccion, abiertos, onEstado, onModulo, bloqueadoPor, bulk, busqueda }) {
   const estado = estadoPanel(panel, seleccion, abiertos);
-  const deshabilitado = Boolean(bloqueadoPor) || panel.soloSuperAdmin;
+  const deshabilitado = Boolean(bloqueadoPor) || panel.soloSuperAdmin || panel.bloqueado;
   const marcados = panel.modulos.filter((m) => seleccion.includes(m.code)).length;
   // Las paginas propias del panel (ej. Itau Vencida y Negocios en Administrativo) cuentan como un modulo mas.
   const total = panel.modulos.length + (panel.propio ? 1 : 0);
@@ -71,6 +71,8 @@ function PanelCard({ panel, seleccion, abiertos, onEstado, onModulo, bloqueadoPo
   let contador = "";
   if (bloqueadoPor) contador = bloqueadoPor;
   else if (panel.soloSuperAdmin) contador = "Solo lo abre el super admin";
+  else if (panel.bloqueado) contador = "Solo lo asigna el super admin";
+  else if (panel.soloAsignados && estado === "nada") contador = "Solo con asignación: no lo incluyen el rol admin ni Acceso global";
   else if (!panel.simple && estado === "todo") contador = `Todo · ${plural(total, "módulo", "módulos")}`;
   else if (!panel.simple && estado === "algunos") contador = `${marcados} de ${total}`;
 
@@ -229,7 +231,7 @@ export default function AccessPicker({ modules, paneles, seleccion, onChange, ro
                 abiertos={abiertos}
                 onEstado={onEstado}
                 onModulo={(code) => onChange(alternar(seleccion, code))}
-                bloqueadoPor={rolAdmin ? "Incluido por el rol" : conGlobal && panel.code !== ADMIN ? "Incluido por Acceso global" : null}
+                bloqueadoPor={panel.soloAsignados ? null : rolAdmin ? "Incluido por el rol" : conGlobal && panel.code !== ADMIN ? "Incluido por Acceso global" : null}
                 bulk={bulk}
                 busqueda={busqueda}
               />

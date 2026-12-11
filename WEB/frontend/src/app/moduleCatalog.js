@@ -270,6 +270,38 @@ export const modulePanels = [
     ],
   },
   {
+    code: "apelaciones",
+    title: "Apelación de Facturas",
+    description: "Sube la factura del banco de un mes y arma los casos a apelar con la evidencia del CRM.",
+    path: "/apelaciones",
+    accent: "rose",
+    modules: [
+      {
+        code: "apelacion-itau-vv",
+        title: "Itaú Vigente/Vencida",
+        description: "Sin gestión, post recupero, honorario vacío, canal pagado menor al gestionado (digital o telefónico) y pagos no facturados.",
+        path: "/apelaciones/itau-vv",
+        buttonLabel: "Apelar factura",
+      },
+    ],
+  },
+  {
+    code: "carterizados",
+    title: "Carterizados",
+    description: "Carga mensual de los carterizados de cada cartera a sus tablas.",
+    path: "/carterizados",
+    accent: "slate",
+    modules: [
+      {
+        code: "carterizados-carga",
+        title: "Carga de carterizados",
+        description: "Sube el Excel de GM, STH, Itaú, SCT, SC MT Telefonía o BIT; reemplaza los meses que trae.",
+        path: "/carterizados/carga",
+        buttonLabel: "Cargar carterizado",
+      },
+    ],
+  },
+  {
     code: "admin",
     title: "Panel Admin",
     description: "Administración de usuarios y de sus permisos en la plataforma.",

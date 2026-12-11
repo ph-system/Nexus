@@ -210,7 +210,8 @@ export default function AdminUsersPage() {
     loadAll();
   }, []);
 
-  const paneles = useMemo(() => armarPaneles(modules), [modules]);
+  const esSuperAdmin = user?.role === "super_admin";
+  const paneles = useMemo(() => armarPaneles(modules, esSuperAdmin), [modules, esSuperAdmin]);
   const opcionesAcceso = useMemo(() => opcionesFiltroAcceso(paneles), [paneles]);
   const resumenes = useMemo(
     () => Object.fromEntries(users.map((row) => [row.id, resumenAccesos(row.role_code, row.modules, row.access, paneles)])),

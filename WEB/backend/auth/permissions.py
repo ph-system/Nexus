@@ -11,6 +11,10 @@ SUPER_ADMIN_ROLE = "super_admin"
 RRHH_MODULE = "rrhh"
 # Modulos que solo abre el super admin.
 SOLO_SUPER_ADMIN = {RRHH_MODULE}
+CARTERIZADOS_PANEL = "carterizados"
+# Paneles (con sus modulos) que no abren ni el rol admin ni el acceso global: solo el super admin y quien
+# los tenga asignados. Carterizados reemplaza meses completos de datos.
+SOLO_ASIGNADOS = {CARTERIZADOS_PANEL}
 
 # El arbol de modulos solo cambia con una migracion; se relee cada minuto.
 TREE_TTL = 60  # segundos
@@ -36,22 +40,29 @@ def effective_modules(role: str, assigned: list[str], tree: list[dict]) -> set[s
     - Acceso global: todo menos el Panel Admin, que se asigna aparte.
     - Un panel asignado abre todos sus modulos (parent_code).
     - Panel RRHH: solo super admin, aunque se asigne a otro usuario.
+    - Paneles SOLO_ASIGNADOS (Carterizados): ni el rol admin ni el acceso global los abren; solo asignados.
     """
     todos = {m["code"] for m in tree}
     if role == SUPER_ADMIN_ROLE:
         return todos
     todos -= SOLO_SUPER_ADMIN
-    if role in ADMIN_ROLES:
-        return todos
+    reservados = modulos_solo_asignados(tree)
 
     access = set(assigned) & todos
-    if GLOBAL_MODULE in access:
-        return (todos - {ADMIN_MODULE}) | access
-
     for module in tree:
         if module.get("parent_code") in access:
             access.add(module["code"])
+
+    if role in ADMIN_ROLES:
+        return (todos - reservados) | access
+    if GLOBAL_MODULE in access:
+        return (todos - {ADMIN_MODULE} - reservados) | access
     return access - SOLO_SUPER_ADMIN
+
+
+def modulos_solo_asignados(tree: list[dict]) -> set[str]:
+    """Codigos de los paneles SOLO_ASIGNADOS y de sus modulos."""
+    return {m["code"] for m in tree if m["code"] in SOLO_ASIGNADOS or m.get("parent_code") in SOLO_ASIGNADOS}
 
 
 def user_access(user_id: int, role: str) -> tuple[list[str], list[str]]:
