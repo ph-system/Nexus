@@ -12,8 +12,7 @@ contencion diaria (dbo.contencion_itau_vencida) para encontrar lo que se puede a
 - telefonico_terreno: se pago con % TELEFONICO y tenemos visita en TERRENO hasta la FECHA_PAGO.
 - digital_telefonico: se pago con % DIGITAL y tenemos llamada (o terreno) hasta la FECHA_PAGO: siempre se
   apela el canal que mas paga (terreno > telefonico > digital), aunque tambien haya mail.
-- no_facturado: operacion contenida en alguna foto del mes (una fila por operacion, con los datos de la ultima foto en
-  que viene contenida) que no viene en la factura.
+- no_facturado: operacion contenida en la ultima foto del mes (al cierre) que no viene en la factura.
 
 Gestion valida = TERRENO, LLAMADA (kpi_accion_canal) o MAIL (digital, como la "GESTION DIGITAL MAIL" del banco)
 con fecha del mes y <= FECHA_PAGO: en la factura el banco acepta la gestion del mismo dia del pago. El SMS no
@@ -36,10 +35,11 @@ from datetime import date
 from io import BytesIO
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 
 import cache
 from database import get_connection, run_query, run_query_sets
-from services import excel_formato as xf
 from services._comunes import in_list
 from services.apelacion.comun import (
     MAX_BYTES,
@@ -307,9 +307,28 @@ def _sql_cruce() -> str:
     GROUP BY CAST(c.RUT AS bigint), RIGHT(c.OPER, 7), c.fecha_carga;
     CREATE CLUSTERED INDEX IX_contfotos ON #contfotos (rut, oper7, fecha_carga);
 
-    -- Contenidas en alguna foto del mes: una fila por operacion, con los datos de la ultima foto en que viene contenida.
-    SELECT rut, oper7, oper, nombre, canal, fase, tipo_cartera, saldo_ini, saldo_cont,
-           CASE WHEN fecha_carga = @ult THEN 1 ELSE 0 END AS al_cierre
+    -- Datos de cada operacion en la ultima foto del mes en que viene contenida (para el archivo de apelacion).
+    SELECT rut, oper7, oper, dv, tipo_cartera, fase, saldo_ini, saldo_cont, saldo_norm, efect_recuperado, canal
+    INTO #ultfoto
+    FROM (
+        SELECT om.rut, om.oper7, c.OPER AS oper, LTRIM(RTRIM(c.DV1)) AS dv,
+               LTRIM(RTRIM(c.GLOSA_TIPO_CARTERA)) AS tipo_cartera, CAST(c.FASE_PROY_MAX AS int) AS fase,
+               CAST(c.SALDO_INI AS float) AS saldo_ini, CAST(c.SALDO_CONT AS float) AS saldo_cont,
+               CAST(c.SALDO_NORMALIZADO_COPIA AS float) AS saldo_norm,
+               CAST(c.EFECT_RECUPERADO AS float) AS efect_recuperado,
+               UPPER(LTRIM(RTRIM(c.CANAL))) AS canal,
+               ROW_NUMBER() OVER (PARTITION BY om.rut, om.oper7 ORDER BY c.SALDO_CONT DESC) AS rn
+        FROM dbo.contencion_itau_vencida c
+        INNER JOIN #opsmes om
+            ON om.ultima_cont = c.fecha_carga AND om.rut = CAST(c.RUT AS bigint) AND om.oper7 = RIGHT(c.OPER, 7)
+        WHERE c.fecha_carga >= @ini AND c.fecha_carga <= @fin AND c.GESTOR = '{GESTOR}'
+          AND COALESCE(c.SALDO_CONT, 0) > 0
+    ) x
+    WHERE rn = 1;
+    CREATE CLUSTERED INDEX IX_ultfoto ON #ultfoto (rut, oper7);
+
+    -- Contenidas al cierre (ultima foto del mes): una fila por operacion.
+    SELECT rut, oper7, oper, nombre, canal, fase, tipo_cartera, saldo_ini, saldo_cont
     INTO #cont
     FROM (
         SELECT CAST(c.RUT AS bigint) AS rut, RIGHT(c.OPER, 7) AS oper7, c.OPER AS oper, c.NOMBRE AS nombre,
@@ -322,7 +341,7 @@ def _sql_cruce() -> str:
         WHERE c.fecha_carga >= @ini AND c.fecha_carga <= @fin AND c.GESTOR = '{GESTOR}'
           AND COALESCE(c.SALDO_CONT, 0) > 0
     ) x
-    WHERE rn = 1;
+    WHERE rn = 1 AND fecha_carga = @ult;
 
     CREATE TABLE #ops (origen char(1) NOT NULL, fila int NULL, rut bigint NOT NULL, oper7 char(7) NOT NULL,
                        limite date NOT NULL);
@@ -385,8 +404,13 @@ def _sql_cruce() -> str:
            t.fecha AS t_fecha, t.hora AS t_hora, t.usuario AS t_usuario, t.contacto AS t_contacto,
            t.respuesta AS t_respuesta, t.obs AS t_obs,
            l.fecha AS l_fecha, l.hora AS l_hora, l.usuario AS l_usuario, l.contacto AS l_contacto,
-           l.respuesta AS l_respuesta
+           l.respuesta AS l_respuesta,
+           dg.fecha AS g_fecha, dg.accion AS g_accion,
+           uf.oper AS u_oper, uf.dv AS u_dv, uf.tipo_cartera AS u_tipo_cartera, uf.fase AS u_fase,
+           uf.saldo_ini AS u_saldo_ini, uf.saldo_cont AS u_saldo_cont, uf.saldo_norm AS u_saldo_norm,
+           uf.efect_recuperado AS u_efect_recuperado, uf.canal AS u_canal
     FROM #ops o
+    LEFT JOIN #ultfoto uf ON uf.rut = o.rut AND uf.oper7 = o.oper7
     LEFT JOIN #opsmes om ON om.rut = o.rut AND om.oper7 = o.oper7
     LEFT JOIN #archivos ap ON ap.fecha_carga = om.fecha_pago
     LEFT JOIN #archivos au ON au.fecha_carga = om.ultima_cont
@@ -424,7 +448,12 @@ def _sql_cruce() -> str:
         SELECT TOP 1 g.* FROM #gest g
         WHERE g.rut = o.rut AND g.fecha <= o.limite AND g.canal = 'TELEFONICO'
         ORDER BY g.peso, g.discador, g.fecha DESC, g.hora DESC
-    ) l;
+    ) l
+    OUTER APPLY (
+        SELECT TOP 1 g.* FROM #gest g
+        WHERE g.rut = o.rut AND g.fecha <= o.limite AND g.canal = 'DIGITAL'
+        ORDER BY g.peso, g.discador, g.fecha DESC, g.hora DESC
+    ) dg;
 
     -- 2) Contenidas en la ultima foto que no vienen en la factura.
     SELECT c.*, m.fecha_pago
@@ -436,7 +465,7 @@ def _sql_cruce() -> str:
     SELECT @ult AS ultima_foto,
            (SELECT COUNT(*) FROM #ops o WHERE o.origen = 'F'
                AND EXISTS (SELECT 1 FROM #opsmes m WHERE m.rut = o.rut AND m.oper7 = o.oper7)) AS factura_en_contencion,
-           (SELECT COUNT(*) FROM #cont WHERE al_cierre = 1) AS contenidas_ultima_foto;
+           (SELECT COUNT(*) FROM #cont) AS contenidas_ultima_foto;
     """
 
 
@@ -575,6 +604,20 @@ def _evidencia(c: dict) -> dict:
         "telefonico_usuario": c.get("l_usuario"),
         "telefonico_contacto": c.get("l_contacto"),
         "telefonico_respuesta": c.get("l_respuesta"),
+        "digital_fecha": c.get("g_fecha"),
+        "digital_accion": c.get("g_accion"),
+        # Ultima foto del mes en que viene contenida (columnas del archivo de apelacion del banco).
+        "foto": {
+            "oper": c.get("u_oper"),
+            "dv": c.get("u_dv"),
+            "tipo_cartera": c.get("u_tipo_cartera"),
+            "fase": c.get("u_fase"),
+            "saldo_ini": _f(c.get("u_saldo_ini")),
+            "saldo_cont": _f(c.get("u_saldo_cont")),
+            "saldo_norm": _f(c.get("u_saldo_norm")),
+            "efect_recuperado": _f(c.get("u_efect_recuperado")),
+            "canal": c.get("u_canal"),
+        },
     }
 
 
@@ -683,6 +726,7 @@ def _analizar(periodo: date, carga: dict) -> dict:
             "cartera": f["cartera"],
             "rut": f["rut"],
             "dv": f["dv"],
+            "tope": f["tope"],
             "operacion": c.get("oper_crm") and c["oper_crm"].lstrip("0") or f["operacion"],
             "producto": f["producto"],
             "fase": f["fase"],
@@ -737,7 +781,6 @@ def _analizar(periodo: date, carga: dict) -> dict:
             "monto_apelar": honorario_estimado if apelable else None,
             "motivo": _motivo("no_facturado", ev, n["fecha_pago"], apelable),
             "nombre": n["nombre"],
-            "al_cierre": "SÍ" if n["al_cierre"] else "NO",
             **ev,
         })
 
@@ -787,142 +830,114 @@ def _analizar(periodo: date, carga: dict) -> dict:
 
 # ---------------------------------------------------------------- Excel
 
-# Una hoja por tipo con solo sus columnas: quien apela lee la operacion, cuanto se apela y la gestion que lo respalda.
-# Columna = (encabezado, ancho, formato, clave del caso o funcion(caso) -> valor).
-
-def _rut(c: dict) -> str:
-    return f"{c['rut']}-{c['dv']}" if c.get("dv") else str(c["rut"])
-
-
-def _canal_apelado(c: dict) -> dict:
-    """Gestion del canal que se apela (terreno si hubo, si no la llamada)."""
-    if c["n_terreno"]:
-        return {"canal": "TERRENO", "fecha": c["terreno_fecha"], "usuario": c["terreno_usuario"],
-                "contacto": c["terreno_contacto"], "respuesta": c["terreno_respuesta"]}
-    return {"canal": "TELEFONICO", "fecha": c["telefonico_fecha"], "usuario": c["telefonico_usuario"],
-            "contacto": c["telefonico_contacto"], "respuesta": c["telefonico_respuesta"]}
-
-
-_OPERACION = [
-    ("RUT", 12, None, _rut),
-    ("OPERACIÓN", 20, None, "operacion"),
-    ("CARTERA", 10, None, "cartera"),
-    ("PRODUCTO", 10, None, "producto"),
-    ("FASE", 6, None, "fase"),
-    ("CANAL", 26, None, "canal"),
-]
-_GESTION = [
-    ("FECHA GESTIÓN", 13, xf.FECHA, "gest_fecha"),
-    ("CANAL GESTIÓN", 12, None, "gest_canal"),
-    ("CONTACTO", 14, None, "gest_contacto"),
-    ("RESULTADO", 30, None, "gest_respuesta"),
-]
-_MOTIVO = [("MOTIVO DE LA APELACIÓN", 80, None, "motivo")]
-_CANAL = [
-    ("CANAL GESTIONADO", 12, None, lambda c: _canal_apelado(c)["canal"]),
-    ("FECHA GESTIÓN", 13, xf.FECHA, lambda c: _canal_apelado(c)["fecha"]),
-    ("CONTACTO", 14, None, lambda c: _canal_apelado(c)["contacto"]),
-]
-_DIFERENCIA = [
-    ("HONORARIO PAGADO", 14, xf.MONEDA, "honorario"),
-]
-
-COLUMNAS_HOJA = {
-    "honorario_vacio": _OPERACION + [
-        ("FECHA PAGO", 12, xf.FECHA, "fecha_pago"),
-        ("GLOSA DEL BANCO", 26, None, "glosa_honorario"),
-        ("SALDO CONTENIDO (CONTENCIÓN)", 17, xf.MONEDA, "pago_cont_saldo"),
-        ("ARCHIVO CONTENCIÓN A LA FECHA DE PAGO", 30, None, "pago_cont_archivo"),
-        ("ÚLTIMO ARCHIVO CONTENIDA", 30, None, "contencion_archivo_ultima"),
-    ] + _GESTION + _MOTIVO,
-    "sin_gestion": _OPERACION + [
-        ("FECHA PAGO", 12, xf.FECHA, "fecha_pago"),
-        ("SALDO CONTENIDO", 15, xf.MONEDA, "saldo_contenido"),
-        ("PRIMERA GESTIÓN", 13, xf.FECHA, "primera_gestion"),
-        ("FECHA MEJOR GESTIÓN", 13, xf.FECHA, "gest_fecha"),
-    ] + _GESTION[1:] + _MOTIVO,
-    "post_recupero": _OPERACION + [
-        ("FECHA PAGO", 12, xf.FECHA, "fecha_pago"),
-        ("GESTIÓN QUE TOMÓ EL BANCO", 14, xf.FECHA, "fecha_gestion_banco"),
-        ("SALDO CONTENIDO", 15, xf.MONEDA, "saldo_contenido"),
-        ("N° GESTIONES", 10, xf.ENTERO, "n_gestiones"),
-    ] + _GESTION + _MOTIVO,
-    "telefonico_terreno": _OPERACION + [
-        ("FECHA PAGO", 12, xf.FECHA, "fecha_pago"),
-        ("SALDO CONTENIDO", 15, xf.MONEDA, "saldo_contenido"),
-    ] + _DIFERENCIA + _CANAL + _MOTIVO,
-    "digital_telefonico": _OPERACION + [
-        ("FECHA PAGO", 12, xf.FECHA, "fecha_pago"),
-        ("SALDO CONTENIDO", 15, xf.MONEDA, "saldo_contenido"),
-    ] + _DIFERENCIA + _CANAL + _MOTIVO,
-    "no_facturado": [
-        ("RUT", 12, None, _rut),
-        ("OPERACIÓN", 20, None, "operacion"),
-        ("NOMBRE", 30, None, "nombre"),
-        ("CARTERA", 10, None, "cartera"),
-        ("FASE", 6, None, "fase"),
-        ("CANAL", 26, None, "canal"),
-        ("FECHA PAGO (APROX.)", 13, xf.FECHA, "fecha_pago"),
-        ("SALDO CONTENIDO", 15, xf.MONEDA, "saldo_contenido"),
-        ("CONTENIDA AL CIERRE", 11, None, "al_cierre"),
-    ] + _GESTION + _MOTIVO,
-}
-QUE_SE_APELA = {
-    "honorario_vacio": "Honorario y saldo contenido en NULL o 0 en la factura, pero contenida en el consolidado de contenciones y con gestión nuestra antes del pago",
-    "sin_gestion": "El banco dice SIN GESTION y tenemos gestión antes del pago",
-    "post_recupero": "El banco tomó una gestión posterior al pago y tenemos una anterior",
-    "telefonico_terreno": "Se pagó con % telefónico y hubo visita en terreno",
-    "digital_telefonico": "Se pagó con % digital (mail) y hubo llamada o terreno",
-    "no_facturado": "Contenida en algún archivo de contención del mes y no viene en la factura",
-}
+# Formato del archivo de apelacion que se envia al banco (ARCHIVO APELACION ITAU.xlsx): una sola hoja APELACION con
+# encabezado de dos filas; lo que no tiene dato queda vacio.
+NARANJO = PatternFill("solid", fgColor="FF6200")
+FUENTE_ENCABEZADO = Font(name="Itau Display Black", size=12, color="FFFFFF")
+FUENTE_DATOS = Font(name="Aptos Narrow", size=11)
+BORDE = Border(*(Side(style="medium"),) * 4)
+CENTRO = Alignment(horizontal="center", vertical="center", wrap_text=True)
+MILES = "#,##0"
+PESOS = '_ "$"* #,##0_ ;_ "$"* \\-#,##0_ ;_ "$"* "-"_ ;_ @_ '
+DIA = "mm-dd-yy"
+# (encabezado fila 1, encabezado fila 2 o None si se combina, ancho, formato)
+COLUMNAS_APELACION = (
+    ("Rut", None, 11, None),
+    ("Dv", None, 5, None),
+    ("Operación", None, 27, None),
+    ("Producto", None, 12, None),
+    ("Fase", None, 6, None),
+    ("SALDO_INI", None, 15, MILES),
+    ("Saldo Contenido ", None, 15, MILES),
+    ("Saldo Normalizado", None, 15, MILES),
+    ("Efectivo Recuperado (Efectivo pagado, Valor Cuota x Q de cuotas pagadas)", None, 21, MILES),
+    ("Gasto Cobranza", None, 14, PESOS),
+    ("Tipo Gestion", None, 13, None),
+    ("Detalle marca(canal de Gestion)", None, 20, None),
+    ("FECHA PAGO", None, 11, DIA),
+    ("TERRENO", "FECHA GESTIÓN", 11, DIA),
+    (None, "TIPO GESTIÓN", 13, None),
+    ("TELEFONIA", "FECHA GESTIÓN", 11, DIA),
+    (None, "TIPO GESTIÓN", 13, None),
+    ("DIGITAL", "FECHA GESTIÓN", 11, DIA),
+    (None, "TIPO GESTIÓN", 13, None),
+    ("Canal de Gestion", None, 12, None),
+    ("Tope ", None, 12, None),
+    ("Honorario pagado", None, 13, PESOS),
+    ("Apelacion Honorario", None, 13, PESOS),
+)
+CANAL_BANCO = {"TERRENO": "TERRENO", "TELEFONICO": "TELEFONIA", "DIGITAL": "DIGITAL"}
 
 
-def _hoja(wb: Workbook, titulo: str, columnas: list[tuple], casos: list[dict]) -> None:
-    def valor(caso, clave):
-        return clave(caso) if callable(clave) else caso.get(clave)
+def _encabezado_apelacion(ws) -> None:
+    for i, (arriba, abajo, ancho, _) in enumerate(COLUMNAS_APELACION, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = ancho
+        for fila, valor in ((1, arriba), (2, abajo)):
+            celda = ws.cell(row=fila, column=i, value=valor)
+            celda.font, celda.fill, celda.border, celda.alignment = FUENTE_ENCABEZADO, NARANJO, BORDE, CENTRO
+        if abajo is None:
+            ws.merge_cells(start_row=1, start_column=i, end_row=2, end_column=i)
+        elif arriba is not None:
+            ws.merge_cells(start_row=1, start_column=i, end_row=1, end_column=i + 1)
+    ws.row_dimensions[1].height = 75.75
+    ws.row_dimensions[2].height = 30.75
 
-    xf.hoja_detalle(
-        wb,
-        titulo,
-        [(nombre, ancho, fmt) for nombre, ancho, fmt, _ in columnas],
-        [[valor(caso, clave) for _, _, _, clave in columnas] for caso in casos],
-    )
-    # Fila TOTAL: cantidad de casos y suma de los montos.
-    ws = wb[titulo[:31]]
-    fila = ws.max_row + 1
-    ws.cell(row=fila, column=1, value=f"TOTAL ({len(casos)})")
-    for i, (_, _, fmt, clave) in enumerate(columnas, start=1):
-        if fmt == xf.MONEDA:
-            ws.cell(row=fila, column=i, value=sum(valor(c, clave) or 0 for c in casos)).number_format = fmt
-    for cell in ws[fila]:
-        cell.font = xf.NEGRITA
-        cell.fill = xf.GRIS
+
+def _fila_apelacion(c: dict, fila: int, uf: float | None) -> list:
+    foto = c.get("foto") or {}
+    tipo_terreno = c["terreno_contacto"] if c["n_terreno"] else None
+    tipo_telefono = c["telefonico_contacto"] if c["n_telefonico"] else None
+    tipo_digital = "MAIL" if c["n_digital"] else None
+    canal = _mejor_canal(c)
+    saldo_cont = c["saldo_contenido"] or c.get("pago_cont_saldo") or foto.get("saldo_cont")
+    normalizado = c["saldo_normalizado"] if c["saldo_normalizado"] else foto.get("saldo_norm")
+    # Gasto de cobranza como en el formato del banco: % segun el tramo del efectivo recuperado (10 y 50 UF).
+    tramo1, tramo2 = (round(10 * uf), round(50 * uf)) if uf else (398420, 1993200)
+    gasto = f"=IF(I{fila}<{tramo1},I{fila}*9%,IF(I{fila}<={tramo2},I{fila}*6%,I{fila}*3%))"
+    oper = foto.get("oper") or (c["operacion"] or "").zfill(24)
+    return [
+        c["rut"],
+        c.get("dv") or foto.get("dv"),
+        oper,
+        foto.get("tipo_cartera"),
+        str(c["fase"] if c["fase"] is not None else foto.get("fase") or ""),
+        foto.get("saldo_ini"),
+        saldo_cont,
+        normalizado,
+        foto.get("efect_recuperado"),
+        gasto,
+        c["gest_contacto"],
+        c["canal"] or foto.get("canal"),
+        c["fecha_pago"],
+        c["terreno_fecha"] if c["n_terreno"] else None,
+        tipo_terreno,
+        c["telefonico_fecha"] if c["n_telefonico"] else None,
+        tipo_telefono,
+        c["digital_fecha"] if c["n_digital"] else None,
+        tipo_digital,
+        CANAL_BANCO.get(canal) if canal else None,
+        c.get("tope"),
+        c["honorario"],
+        None,
+    ]
 
 
 def excel(periodo_valor: str) -> tuple[BytesIO, str]:
     datos = analizar(periodo_valor)
-    casos = datos["casos"]
+    orden = {codigo: i for i, (codigo, _) in enumerate(TIPOS)}
+    casos = sorted((c for c in datos["casos"] if c["apelable"]), key=lambda c: (orden[c["tipo"]], c["rut"]))
     wb = Workbook()
-    wb.remove(wb.active)
-    resumen = [
-        {"label": t["label"], "que": QUE_SE_APELA[t["codigo"]], "apelables": t["apelables"],
-         "saldo": t["saldo_contenido"]}
-        for t in datos["tipos"]
-    ]
-    _hoja(
-        wb,
-        "Resumen",
-        [("TIPO", 24, None, "label"), ("QUÉ SE APELA", 62, None, "que"), ("CASOS A APELAR", 12, xf.ENTERO, "apelables"),
-         ("SALDO CONTENIDO", 16, xf.MONEDA, "saldo")],
-        resumen,
-    )
-    ws = wb["Resumen"]
-    ws.cell(row=ws.max_row, column=1, value="TOTAL")
-    ws.cell(row=ws.max_row, column=3, value=sum(r["apelables"] for r in resumen)).number_format = xf.ENTERO
-
-    for codigo, label in TIPOS:
-        del_tipo = [c for c in casos if c["tipo"] == codigo and c["apelable"]]
-        if del_tipo:
-            _hoja(wb, label.replace("→", "a"), COLUMNAS_HOJA[codigo], del_tipo)
-
-    return xf.guardar(wb), f"apelacion_itau_vigente_vencida_{datos['periodo']}.xlsx"
+    ws = wb.active
+    ws.title = "APELACION"
+    _encabezado_apelacion(ws)
+    for fila, caso in enumerate(casos, start=3):
+        for col, valor in enumerate(_fila_apelacion(caso, fila, datos["uf_implicita"]), start=1):
+            celda = ws.cell(row=fila, column=col, value=valor)
+            celda.font = FUENTE_DATOS
+            fmt = COLUMNAS_APELACION[col - 1][3]
+            if fmt:
+                celda.number_format = fmt
+    salida = BytesIO()
+    wb.save(salida)
+    salida.seek(0)
+    return salida, f"apelacion_itau_vigente_vencida_{datos['periodo']}.xlsx"
