@@ -308,14 +308,13 @@ def _sql_cruce() -> str:
     CREATE CLUSTERED INDEX IX_contfotos ON #contfotos (rut, oper7, fecha_carga);
 
     -- Datos de cada operacion en la ultima foto del mes en que viene contenida (para el archivo de apelacion).
-    SELECT rut, oper7, oper, dv, tipo_cartera, fase, saldo_ini, saldo_cont, saldo_norm, efect_recuperado, canal
+    SELECT rut, oper7, oper, dv, tipo_cartera, fase, saldo_ini, saldo_cont, saldo_norm, canal
     INTO #ultfoto
     FROM (
         SELECT om.rut, om.oper7, c.OPER AS oper, LTRIM(RTRIM(c.DV1)) AS dv,
                LTRIM(RTRIM(c.GLOSA_TIPO_CARTERA)) AS tipo_cartera, CAST(c.FASE_PROY_MAX AS int) AS fase,
                CAST(c.SALDO_INI AS float) AS saldo_ini, CAST(c.SALDO_CONT AS float) AS saldo_cont,
                CAST(c.SALDO_NORMALIZADO_COPIA AS float) AS saldo_norm,
-               CAST(c.EFECT_RECUPERADO AS float) AS efect_recuperado,
                UPPER(LTRIM(RTRIM(c.CANAL))) AS canal,
                ROW_NUMBER() OVER (PARTITION BY om.rut, om.oper7 ORDER BY c.SALDO_CONT DESC) AS rn
         FROM dbo.contencion_itau_vencida c
@@ -408,7 +407,7 @@ def _sql_cruce() -> str:
            dg.fecha AS g_fecha, dg.accion AS g_accion,
            uf.oper AS u_oper, uf.dv AS u_dv, uf.tipo_cartera AS u_tipo_cartera, uf.fase AS u_fase,
            uf.saldo_ini AS u_saldo_ini, uf.saldo_cont AS u_saldo_cont, uf.saldo_norm AS u_saldo_norm,
-           uf.efect_recuperado AS u_efect_recuperado, uf.canal AS u_canal
+           uf.canal AS u_canal
     FROM #ops o
     LEFT JOIN #ultfoto uf ON uf.rut = o.rut AND uf.oper7 = o.oper7
     LEFT JOIN #opsmes om ON om.rut = o.rut AND om.oper7 = o.oper7
@@ -615,7 +614,6 @@ def _evidencia(c: dict) -> dict:
             "saldo_ini": _f(c.get("u_saldo_ini")),
             "saldo_cont": _f(c.get("u_saldo_cont")),
             "saldo_norm": _f(c.get("u_saldo_norm")),
-            "efect_recuperado": _f(c.get("u_efect_recuperado")),
             "canal": c.get("u_canal"),
         },
     }
@@ -850,8 +848,6 @@ COLUMNAS_APELACION = (
     ("SALDO_INI", None, 15, MILES),
     ("Saldo Contenido ", None, 15, MILES),
     ("Saldo Normalizado", None, 15, MILES),
-    ("Efectivo Recuperado (Efectivo pagado, Valor Cuota x Q de cuotas pagadas)", None, 21, MILES),
-    ("Gasto Cobranza", None, 14, PESOS),
     ("Tipo Gestion", None, 13, None),
     ("Detalle marca(canal de Gestion)", None, 20, None),
     ("FECHA PAGO", None, 11, DIA),
@@ -883,7 +879,7 @@ def _encabezado_apelacion(ws) -> None:
     ws.row_dimensions[2].height = 30.75
 
 
-def _fila_apelacion(c: dict, fila: int, uf: float | None) -> list:
+def _fila_apelacion(c: dict) -> list:
     foto = c.get("foto") or {}
     tipo_terreno = c["terreno_contacto"] if c["n_terreno"] else None
     tipo_telefono = c["telefonico_contacto"] if c["n_telefonico"] else None
@@ -891,9 +887,6 @@ def _fila_apelacion(c: dict, fila: int, uf: float | None) -> list:
     canal = _mejor_canal(c)
     saldo_cont = c["saldo_contenido"] or c.get("pago_cont_saldo") or foto.get("saldo_cont")
     normalizado = c["saldo_normalizado"] if c["saldo_normalizado"] else foto.get("saldo_norm")
-    # Gasto de cobranza como en el formato del banco: % segun el tramo del efectivo recuperado (10 y 50 UF).
-    tramo1, tramo2 = (round(10 * uf), round(50 * uf)) if uf else (398420, 1993200)
-    gasto = f"=IF(I{fila}<{tramo1},I{fila}*9%,IF(I{fila}<={tramo2},I{fila}*6%,I{fila}*3%))"
     oper = foto.get("oper") or (c["operacion"] or "").zfill(24)
     return [
         c["rut"],
@@ -904,10 +897,8 @@ def _fila_apelacion(c: dict, fila: int, uf: float | None) -> list:
         foto.get("saldo_ini"),
         saldo_cont,
         normalizado,
-        foto.get("efect_recuperado"),
-        gasto,
         c["gest_contacto"],
-        c["canal"] or foto.get("canal"),
+        foto.get("canal") or c["canal"],  # Detalle marca = CANAL de la contencion
         c["fecha_pago"],
         c["terreno_fecha"] if c["n_terreno"] else None,
         tipo_terreno,
@@ -916,8 +907,9 @@ def _fila_apelacion(c: dict, fila: int, uf: float | None) -> list:
         c["digital_fecha"] if c["n_digital"] else None,
         tipo_digital,
         CANAL_BANCO.get(canal) if canal else None,
-        c.get("tope"),
-        c["honorario"],
+        # Tope, Honorario pagado y Apelacion Honorario: se dejan en blanco.
+        None,
+        None,
         None,
     ]
 
@@ -931,7 +923,7 @@ def excel(periodo_valor: str) -> tuple[BytesIO, str]:
     ws.title = "APELACION"
     _encabezado_apelacion(ws)
     for fila, caso in enumerate(casos, start=3):
-        for col, valor in enumerate(_fila_apelacion(caso, fila, datos["uf_implicita"]), start=1):
+        for col, valor in enumerate(_fila_apelacion(caso), start=1):
             celda = ws.cell(row=fila, column=col, value=valor)
             celda.font = FUENTE_DATOS
             fmt = COLUMNAS_APELACION[col - 1][3]
