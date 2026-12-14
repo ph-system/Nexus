@@ -13,7 +13,7 @@ from services.itau_vencida_service import (
     _empty_acc,
     _empty_productos,
     _fases_detalle,
-    _load_filtros_medibles,
+    _filtros_calculo,
     _medibles_sql,
     _parse_fecha_carga,
     _periodo_from_fecha,
@@ -454,7 +454,7 @@ def get_efectivo_detalle(filters: dict) -> list[dict]:
 def _recupero_no_medible_sql(periodo: str, fecha_carga: str, ejecutivo: str, select_sql: str, group_sql: str) -> tuple[str, list]:
     """Consulta de cuotas pagadas de los casos no medibles; select_sql/group_sql definen el nivel (ejecutivo u operacion)."""
     # No medible = todo lo de la contencion Phoenix que no cumple los filtros de casos medibles de Vencida.
-    medibles_sql, medibles_params = _medibles_sql(_load_filtros_medibles(periodo))
+    medibles_sql, medibles_params = _medibles_sql(_filtros_calculo(periodo))
     universo_sql = f"AND NOT (1 = 1 {medibles_sql})"
     params: list = [
         periodo, fecha_carga, fecha_carga, GESTOR_PHOENIX, *medibles_params,

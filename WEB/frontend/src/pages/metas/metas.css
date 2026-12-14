@@ -1,0 +1,85 @@
+/* Panel de Metas > Ingreso de metas */
+
+.metas-negocios {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 0.6rem;
+}
+
+.metas-negocio {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #fff;
+  text-align: left;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.metas-negocio span {
+  font-size: 0.8rem;
+  color: #475569;
+}
+
+.metas-negocio.is-ok .bi {
+  color: #15803d;
+}
+
+.metas-negocio.is-hereda .bi {
+  color: #0369a1;
+}
+
+.metas-negocio.is-falta .bi {
+  color: #b45309;
+}
+
+.metas-negocio:hover:not(:disabled),
+.metas-negocio:focus-visible {
+  border-color: #475569;
+  background: #f8fafc;
+}
+
+.metas-negocio.is-activo {
+  border-color: #0f766e;
+  background: #f0fdfa;
+  box-shadow: 0 0 0 1px #0f766e;
+}
+
+.metas-seccion + .metas-seccion {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid #e2e8f0;
+}
+
+/* La tabla se ve entera: los botones de guardar van despues de la ultima fila. */
+.metas-seccion .pd-table-scroll {
+  max-height: none;
+}
+
+.metas-tabla {
+  width: auto;
+  min-width: 0;
+}
+
+.metas-tabla .form-select-sm {
+  min-width: 170px;
+}
+
+.metas-tabla .metas-numero {
+  width: 90px;
+  text-align: right;
+}
+
+.metas-tabla .metas-monto {
+  width: 140px;
+}
+
+.metas-tabla .metas-texto {
+  min-width: 320px;
+}
+
+.metas-mensaje {
+  white-space: pre-line;
+}

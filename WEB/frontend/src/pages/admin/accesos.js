@@ -10,11 +10,11 @@ export const ADMIN = "admin";
 export const SOLO_SUPER_ADMIN = ["rrhh"];
 // Paneles que no abren ni el rol admin ni el acceso global: solo el super admin y quien los tenga
 // asignados; solo el super admin los asigna (SOLO_ASIGNADOS en auth/permissions.py).
-export const SOLO_ASIGNADOS = ["carterizados"];
+export const SOLO_ASIGNADOS = ["carterizados", "metas"];
 const ROLES_ADMIN = ["super_admin", "admin"];
 
 export const ESPECIALES = [
-  { code: GLOBAL, titulo: "Acceso global", detalle: "Todos los paneles y módulos, incluidos los que se agreguen después. No incluye el Panel Admin ni Carterizados." },
+  { code: GLOBAL, titulo: "Acceso global", detalle: "Todos los paneles y módulos, incluidos los que se agreguen después. No incluye el Panel Admin, Carterizados ni Metas." },
   { code: ADMIN, titulo: "Panel Admin", detalle: "Administrar usuarios y sus accesos." },
 ];
 

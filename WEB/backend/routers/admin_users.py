@@ -53,11 +53,11 @@ def _ensure_can_modify(target: dict | None, user: dict) -> None:
 
 
 def _ensure_puede_asignar(user: dict, cambiados: set[str]) -> None:
-    """Los paneles SOLO_ASIGNADOS (Carterizados) solo los asigna o quita el super admin."""
+    """Los paneles SOLO_ASIGNADOS (Carterizados, Metas) solo los asigna o quita el super admin."""
     if user["role"] == "super_admin":
         return
     if set(cambiados) & modulos_solo_asignados(module_tree()):
-        raise HTTPException(status_code=403, detail="Solo super_admin puede asignar o quitar el Panel Carterizados")
+        raise HTTPException(status_code=403, detail="Solo super_admin puede asignar o quitar los paneles Carterizados y Metas")
 
 
 def _es_uno_mismo(user_id: int, user: dict) -> bool:

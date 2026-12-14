@@ -11,7 +11,7 @@ import { saveDownload } from "../../utils/download";
 import useDataVersion from "../../hooks/useDataVersion";
 
 // Carga de carterizados (services/carterizados_service.py en el backend).
-// 1. Se elige el mes de carga (o "el que dice el archivo").
+// 1. Se elige el mes de carga: todas las filas van a ese mes (el Excel no trae columna de mes).
 // 2. Se sueltan uno o varios Excel: cada uno se valida solo y su cartera se reconoce por el nombre.
 // 3. Se revisan avisos y ejecutivos (los nombres se llevan a los ya conocidos; se puede elegir a mano).
 // 4. "Cargar" reenvia cada archivo y reemplaza sus meses en la tabla de su cartera.
@@ -22,7 +22,6 @@ const BREADCRUMB = [
 ];
 
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-const MES_DEL_ARCHIVO = "";
 
 const ORIGEN = {
   tabla: { texto: "Igual al ya cargado", clase: "text-success" },
@@ -348,7 +347,6 @@ export default function CarterizadosPage() {
                   {formatPeriodo(m)}
                 </option>
               ))}
-              <option value={MES_DEL_ARCHIVO}>El que dice el archivo</option>
             </select>
           </label>
         }
@@ -370,7 +368,7 @@ export default function CarterizadosPage() {
           <strong>Arrastra aquí los Excel de carterizado</strong>
           <span className="pd-muted">
             o haz clic para elegirlos. Uno o varios a la vez.{" "}
-            {mes ? `Todas las filas se cargan en ${formatPeriodo(mes)}.` : "Cada fila se carga en el mes que indica su columna de mes."}
+            {`Todas las filas se cargan en ${formatPeriodo(mes)}; el Excel no necesita columna de mes.`}
           </span>
           <input
             ref={inputRef}

@@ -20,6 +20,7 @@ const ItauVigentePage = lazy(() => import("../pages/productividad/ItauVigentePag
 const KpiAvancePhoenixPage = lazy(() => import("../pages/kpi/KpiAvancePhoenixPage"));
 const KpiOperacionalPage = lazy(() => import("../pages/kpi/KpiOperacionalPage"));
 const LaAraucanaPage = lazy(() => import("../pages/productividad/LaAraucanaPage"));
+const MetasPage = lazy(() => import("../pages/metas/MetasPage"));
 const NegociosAdministrativasPage = lazy(() => import("../pages/administrativas/NegociosAdministrativasPage"));
 const ProcuradoresPage = lazy(() => import("../pages/productividad/ProcuradoresPage"));
 const RrhhPage = lazy(() => import("../pages/rrhh/RrhhPage"));
@@ -58,5 +59,6 @@ export const modulePages = {
   "/facturas/sc-telefonia": <FacturaNegocioPage negocio="sc-telefonia" />,
   "/apelaciones/itau-vv": <ApelacionNegocioPage negocio="itau-vv" />,
   "/carterizados/carga": <CarterizadosPage />,
+  "/metas/ingreso": <MetasPage />,
   "/admin/usuarios": <AdminUsersPage />,
 };

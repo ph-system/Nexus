@@ -44,6 +44,10 @@ data/prueba.xlsx
 /*.jpg
 /*.jpeg
 
+# Scripts de un solo uso (repartos o correcciones puntuales): quedan en el equipo, no se versionan
+ETL/carterizar_pyme_segunda_ejecutiva.py
+ETL/carterizar_seguimiento_santander.py
+
 # Logs ETL
 ETL/logs/
 
