@@ -302,6 +302,23 @@ export const modulePanels = [
     ],
   },
   {
+    code: "metas",
+    title: "Metas",
+    description: "Ingreso de las metas y pesos mensuales de cada negocio.",
+    path: "/metas",
+    accent: "lime",
+    direct: true,
+    modules: [
+      {
+        code: "metas-ingreso",
+        title: "Ingreso de metas",
+        description: "Ingresa o corrige las metas del mes por negocio, partiendo de las del mes anterior.",
+        path: "/metas/ingreso",
+        buttonLabel: "Ingresar metas",
+      },
+    ],
+  },
+  {
     code: "admin",
     title: "Panel Admin",
     description: "Administración de usuarios y de sus permisos en la plataforma.",

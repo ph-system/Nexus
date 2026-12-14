@@ -53,6 +53,7 @@ export default function ItauVencidaPage() {
   const [metas, setMetas] = useState([]);
   const [metaCobertura, setMetaCobertura] = useState(0.8);
   const [filtrosMedibles, setFiltrosMedibles] = useState([]);
+  const [mediblesConfigurados, setMediblesConfigurados] = useState(true);
   const [metasOpen, setMetasOpen] = useState(false);
   const [view, setView] = useState("resumen");
   const [metadata, setMetadata] = useState({ fecha_carga: "", periodo: "" });
@@ -113,6 +114,7 @@ export default function ItauVencidaPage() {
         setMetas(data.metas || []);
         setMetaCobertura(data.meta_cobertura_terreno ?? 0.8);
         setFiltrosMedibles(data.filtros_medibles || []);
+        setMediblesConfigurados(data.medibles_configurados !== false);
         setMetadata({ fecha_carga: data.fecha_carga || filters.fecha_carga, periodo: data.periodo || "" });
       } catch (err) {
         if (vigente) setError(err.message);
@@ -190,6 +192,11 @@ export default function ItauVencidaPage() {
     return (
       <div className="iv-medibles">
         <div className="iv-medibles-title">Casos medibles del mes</div>
+        {!mediblesConfigurados && (
+          <div className="pd-small pd-muted mb-1">
+            Este mes no tiene casos medibles cargados: se muestran todos los casos del canal y fases fijos. Se agregan en Panel Administrativo &gt; Itaú Vencida.
+          </div>
+        )}
         {grupos.length ? (
           <ul className="iv-medibles-list">
             {grupos.map((grupo) => (
@@ -478,11 +485,6 @@ export default function ItauVencidaPage() {
           ) : error ? (
             // Si la consulta fallo no hay datos: no es que falten casos medibles (el error se muestra arriba).
             <div className="pd-small pd-muted">No se pudieron cargar los datos.</div>
-          ) : !filtrosMedibles.length ? (
-            <div className="alert alert-warning">
-              {formatDate(metadata.periodo).slice(3) || "Este mes"} no tiene casos medibles configurados, por eso no hay cumplimiento que mostrar.
-              Se configuran en Panel Administrativo &gt; Itaú Vencida &gt; Casos medibles, donde también puedes buscarlos ingresando el monto asignado.
-            </div>
           ) : (
             <div className="pd-table-scroll">{renderTable()}</div>
           )}

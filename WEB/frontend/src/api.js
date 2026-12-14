@@ -891,3 +891,32 @@ export async function downloadCarterizadoRechazos(params) {
 export async function downloadCarterizadoPlantilla(cartera) {
   return downloadExcelFile(`${API_BASE}/api/carterizados/${cartera}/plantilla`, `plantilla_carterizado_${cartera}.xlsx`);
 }
+
+// ---------------------------------------------------------------- Panel de Metas
+
+async function pedirMetas(ruta, mensajeError, options) {
+  const res = await apiFetch(`${API_BASE}/api/metas/${ruta}`, options);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof body?.detail === "string" ? body.detail : mensajeError);
+  }
+  return body;
+}
+
+// Negocios con el estado de sus metas en el mes ("YYYY-MM"): cargado, hereda o falta.
+export function fetchMetasEstado(periodo) {
+  return pedirMetas(`estado/${periodo}`, "No se pudo cargar el estado de las metas");
+}
+
+export function fetchMetas(negocio, periodo) {
+  return pedirMetas(`${negocio}/${periodo}`, "No se pudieron cargar las metas");
+}
+
+// Reemplaza las metas del mes. Si hay avisos y no se confirma, responde guardado: false con los avisos.
+export function guardarMetas(negocio, periodo, { version, secciones, confirmar = false }) {
+  return pedirMetas(`${negocio}/${periodo}`, "No se pudieron guardar las metas", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version, secciones, confirmar }),
+  });
+}

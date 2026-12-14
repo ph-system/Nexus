@@ -12,9 +12,10 @@ RRHH_MODULE = "rrhh"
 # Modulos que solo abre el super admin.
 SOLO_SUPER_ADMIN = {RRHH_MODULE}
 CARTERIZADOS_PANEL = "carterizados"
+METAS_PANEL = "metas"
 # Paneles (con sus modulos) que no abren ni el rol admin ni el acceso global: solo el super admin y quien
-# los tenga asignados. Carterizados reemplaza meses completos de datos.
-SOLO_ASIGNADOS = {CARTERIZADOS_PANEL}
+# los tenga asignados. Carterizados reemplaza meses completos de datos; Metas cambia los cumplimientos.
+SOLO_ASIGNADOS = {CARTERIZADOS_PANEL, METAS_PANEL}
 
 # El arbol de modulos solo cambia con una migracion; se relee cada minuto.
 TREE_TTL = 60  # segundos
@@ -40,7 +41,7 @@ def effective_modules(role: str, assigned: list[str], tree: list[dict]) -> set[s
     - Acceso global: todo menos el Panel Admin, que se asigna aparte.
     - Un panel asignado abre todos sus modulos (parent_code).
     - Panel RRHH: solo super admin, aunque se asigne a otro usuario.
-    - Paneles SOLO_ASIGNADOS (Carterizados): ni el rol admin ni el acceso global los abren; solo asignados.
+    - Paneles SOLO_ASIGNADOS (Carterizados, Metas): ni el rol admin ni el acceso global los abren; solo asignados.
     """
     todos = {m["code"] for m in tree}
     if role == SUPER_ADMIN_ROLE:

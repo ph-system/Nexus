@@ -138,9 +138,16 @@ def _load_filtros_medibles(periodo: str) -> list[dict]:
     return sorted(filtros_fijos() + configurados, key=lambda f: (f["columna"], f["valor"]))
 
 
+def _filtros_calculo(periodo: str) -> list[dict]:
+    """Filtros con que se calcula la productividad. Un mes sin casos medibles cargados muestra todo:
+    solo canal y fases fijos, sin restringir detalle marca, producto ni segmento."""
+    return _load_filtros_medibles(periodo) or filtros_fijos()
+
+
 def _medibles_sql(filtros: list[dict]) -> tuple[str, list]:
     """Solo es medible lo configurado: en cada columna con valores, el caso debe tener uno de ellos
-    (columnas con AND). Una columna sin valores no restringe. Un mes sin nada configurado no tiene casos medibles."""
+    (columnas con AND). Una columna sin valores no restringe. Sin filtros no hay casos medibles
+    (la productividad usa _filtros_calculo, que nunca llega vacio)."""
     if not filtros:
         return "AND 1 = 0", []
     clauses: list[str] = []
@@ -186,7 +193,7 @@ def get_filter_values(fecha_carga: str | None = None) -> dict:
     if fechas_carga:
         fecha_carga = fecha_carga[:10] if fecha_carga else fechas_carga[0]
         periodo = _periodo_from_fecha(fecha_carga)
-        cte_sql, cte_params = _base_cte(periodo, fecha_carga, _load_filtros_medibles(periodo))
+        cte_sql, cte_params = _base_cte(periodo, fecha_carga, _filtros_calculo(periodo))
         ejecutivos = [
             r["Ejecutivo"]
             for r in run_query(
@@ -432,7 +439,10 @@ def get_general(filters: dict) -> dict:
 def _general(fecha_carga: str) -> dict:
     periodo = _periodo_from_fecha(fecha_carga)
 
+    # Sin casos medibles cargados se muestra todo (solo canal y fases fijos).
     filtros_medibles = _load_filtros_medibles(periodo)
+    medibles_configurados = bool(filtros_medibles)
+    filtros_medibles = filtros_medibles or filtros_fijos()
     cte_sql, params = _base_cte(periodo, fecha_carga, filtros_medibles)
     params += [periodo, fecha_carga, GESTOR_PHOENIX, periodo, fecha_carga]
 
@@ -504,6 +514,7 @@ def _general(fecha_carga: str) -> dict:
         "periodo": periodo,
         "metas": metas_vista,
         "filtros_medibles": filtros_medibles,
+        "medibles_configurados": medibles_configurados,
         "meta_cobertura_terreno": META_COBERTURA_TERRENO,
         "rows": rows,
         "total": total_result,
@@ -551,7 +562,7 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
     fecha_carga = _parse_fecha_carga(filters.get("fecha_carga"))
     periodo = _periodo_from_fecha(fecha_carga)
     metas = _load_metas(periodo)
-    cte_sql, params = _base_cte(periodo, fecha_carga, _load_filtros_medibles(periodo))
+    cte_sql, params = _base_cte(periodo, fecha_carga, _filtros_calculo(periodo))
     params += [periodo, fecha_carga, GESTOR_PHOENIX, periodo, fecha_carga]
     rows = run_query(
         cte_sql

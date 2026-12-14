@@ -11,12 +11,13 @@ Panel Carterizados > Carga de carterizados. Reemplaza al proyecto aparte `carter
   meses: el Excel de un mes debe venir completo.
 
 Agregados del panel:
-- Mes de carga elegido en la web: todas las filas van a ese mes (la columna del mes del Excel pasa a
-  ser opcional; si viene con otro mes, se avisa).
+- El mes lo elige el panel (obligatorio): todas las filas van a ese mes. El Excel no trae columna de mes;
+  si la trae (archivo antiguo) se ignora, y solo se informa si dice otro mes.
 - La cartera se reconoce por el nombre del archivo (`detectar_cartera`).
 - Nombres de ejecutivos corregidos segun la nomina antes de cargar (misma regla que
-  ETL/corregir_nombres.py) y avisos antes de confirmar (carga parcial, ejecutivos nuevos, BIT sin una
-  de sus carteras).
+  ETL/corregir_nombres.py) y avisos antes de confirmar (carga parcial, ejecutivos nuevos).
+- BIT se carga por separado: BIT Vigente y BIT Castigo comparten dbo.tmp_BIT_carterizado y cada una
+  reemplaza solo sus filas (CARTERA = VIGENTE / CASTIGO) del mes.
 
 Flujo sin estado: `previsualizar` valida y muestra que meses se reemplazan; al confirmar el navegador
 reenvia el mismo archivo a `cargar`.
@@ -28,7 +29,7 @@ import re
 import unicodedata
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from io import BytesIO
 from typing import Callable
@@ -71,7 +72,7 @@ class Cartera:
     tabla: str
     # Columnas canonicas -> encabezados aceptados. Todas deben venir, salvo la del periodo si se elige el mes.
     aliases: dict[str, list[str]]
-    # Encabezados de la plantilla, en el orden de `aliases`.
+    # Encabezados de la plantilla, en el orden de `aliases` y sin la columna del periodo (el mes se elige en el panel).
     plantilla: list[str]
     transform: str
     # Columna de periodo: mes_carterizado (DATE dia 1) o periodo (CHAR(7) YYYY-MM).
@@ -84,6 +85,9 @@ class Cartera:
     # Recorte de texto al largo de la columna destino (SCT y SC MT Telefonia tienen columnas cortas).
     recortes: dict[str, int] | None = None
     aviso: str = ""
+    # Varias carteras en una misma tabla (BIT VIGENTE / CASTIGO): (columna, valor). Cada carga lee,
+    # reemplaza y compara solo las filas con ese valor.
+    filtro: tuple[str, str] | None = None
 
 
 _STG_TRAZA = [
@@ -110,7 +114,7 @@ def _cartera_rut_ejecutivo(codigo: str, nombre: str, tabla: str) -> Cartera:
         nombre=nombre,
         tabla=tabla,
         aliases=_ALIAS_RUT_EJECUTIVO,
-        plantilla=["RUT", "EJECUTIVO", "MES DEL CARTERIZADO"],
+        plantilla=["RUT", "EJECUTIVO"],
         transform="rut_ejecutivo",
         col_periodo="mes_carterizado",
         col_ejecutivo="ejecutivo",
@@ -124,12 +128,43 @@ def _cartera_sct(codigo: str, nombre: str, tabla: str) -> Cartera:
         nombre=nombre,
         tabla=tabla,
         aliases=_ALIAS_SCT,
-        plantilla=["RUT", "OP", "EJECUTIVO", "MES DEL CARTERIZADO"],
+        plantilla=["RUT", "OP", "EJECUTIVO"],
         transform="sct",
         col_periodo="mes_carterizado",
         col_ejecutivo="ejecutivo",
         staging=_STG_SCT,
         recortes=_RECORTE_SCT,
+    )
+
+
+def _cartera_bit(codigo: str, nombre: str, valor: str, con_operacion: bool) -> Cartera:
+    # CASTIGO no usa operacion (su productividad cruza solo por RUT): no se pide y se guarda ''.
+    operacion = {"nro_operacion": ["nro_operacion", "operacion", "op", "n_operacion", "numero_operacion"]}
+    return Cartera(
+        codigo=codigo,
+        nombre=nombre,
+        tabla="dbo.tmp_BIT_carterizado",
+        aliases={
+            "rut": ALIAS_RUT,
+            **(operacion if con_operacion else {}),
+            "usuario": ["usuario", *ALIAS_EJECUTIVO],
+            "cartera": ["cartera"],
+            "periodo": ["periodo", "mes_carterizado", "mes_del_carterizado", "mes"],
+        },
+        plantilla=["RUT", *(["NRO_OPERACION"] if con_operacion else []), "USUARIO", "CARTERA"],
+        transform="bit",
+        col_periodo="periodo",
+        col_ejecutivo="usuario",
+        staging=[
+            ("periodo", "CHAR(7) NOT NULL"),
+            ("fecha_carga", "DATETIME2 NOT NULL"),
+            ("rut", "NVARCHAR(20) NOT NULL"),
+            ("nro_operacion", "NVARCHAR(50) NOT NULL"),
+            ("usuario", "NVARCHAR(100) NOT NULL"),
+            ("cartera", "NVARCHAR(100) NOT NULL"),
+        ],
+        destino=["periodo", "fecha_carga", "rut", "nro_operacion", "usuario", "CARTERA"],
+        filtro=("CARTERA", valor),
     )
 
 
@@ -143,56 +178,28 @@ CARTERAS: dict[str, Cartera] = {
             aliases={
                 "op": ALIAS_OP,
                 "ejecutivo": ALIAS_EJECUTIVO,
-                "deuda": ["deuda", "monto_deuda", "saldo"],
-                "bucket": ["bucket", "tramo"],
                 "mes_carterizado": ALIAS_MES,
             },
-            plantilla=["OP", "EJECUTIVO", "DEUDA", "BUCKET", "MES DEL CARTERIZADO"],
+            plantilla=["OP", "EJECUTIVO"],
             transform="gm",
             col_periodo="mes_carterizado",
             col_ejecutivo="ejecutivo",
             staging=[
                 ("op", "NVARCHAR(100) NOT NULL"),
                 ("ejecutivo", "NVARCHAR(200) NULL"),
+                # La productividad GM toma deuda y bucket de tmp_asig_GM: aqui no se piden y deuda se
+                # guarda 0 (la columna no acepta NULL); bucket queda NULL.
                 ("deuda", "DECIMAL(18,2) NOT NULL"),
-                ("bucket", "NVARCHAR(100) NULL"),
                 *_STG_TRAZA,
             ],
-            aviso="Deuda vacía o no numérica se carga como 0.",
         ),
         _cartera_rut_ejecutivo("sth", "STH", "dbo.tmp_carterizado_STH"),
         _cartera_rut_ejecutivo("itau_castigo", "Itaú Castigo", "dbo.tmp_carterizado_ITAU_CASTIGO"),
         _cartera_rut_ejecutivo("itau_vencida", "Itaú Vencida", "dbo.tmp_carterizado_ITAU_VENCIDA"),
         _cartera_sct("sct", "SCT", "dbo.tmp_carterizado_SCT"),
         _cartera_sct("sc_mt_telefonia", "SC MT Telefonía", "dbo.tmp_carterizado_SC_MT_TELEFONIA"),
-        Cartera(
-            codigo="bit",
-            nombre="BIT",
-            tabla="dbo.tmp_BIT_carterizado",
-            aliases={
-                "rut": ALIAS_RUT,
-                "dv": ["dv", "digito_verificador"],
-                "nro_operacion": ["nro_operacion", "operacion", "op", "n_operacion", "numero_operacion"],
-                "usuario": ["usuario", *ALIAS_EJECUTIVO],
-                "cartera": ["cartera"],
-                "periodo": ["periodo", "mes_carterizado", "mes_del_carterizado", "mes"],
-            },
-            plantilla=["RUT", "DV", "NRO_OPERACION", "USUARIO", "CARTERA", "PERIODO"],
-            transform="bit",
-            col_periodo="periodo",
-            col_ejecutivo="usuario",
-            staging=[
-                ("periodo", "CHAR(7) NOT NULL"),
-                ("fecha_carga", "DATETIME2 NOT NULL"),
-                ("rut", "NVARCHAR(20) NOT NULL"),
-                ("dv", "NVARCHAR(5) NULL"),
-                ("nro_operacion", "NVARCHAR(50) NOT NULL"),
-                ("usuario", "NVARCHAR(100) NOT NULL"),
-                ("cartera", "NVARCHAR(100) NOT NULL"),
-            ],
-            destino=["periodo", "fecha_carga", "rut", "dv", "nro_operacion", "usuario", "CARTERA"],
-            aviso="Se reemplaza el mes completo de todas las carteras: el archivo debe traer VIGENTE y CASTIGO juntos.",
-        ),
+        _cartera_bit("bit_vigente", "BIT Vigente", "VIGENTE", con_operacion=True),
+        _cartera_bit("bit_castigo", "BIT Castigo", "CASTIGO", con_operacion=False),
     ]
 }
 
@@ -265,22 +272,6 @@ def _parse_mes(valor) -> date | None:
     return None
 
 
-def _clean_deuda(valor) -> float | None:
-    if isinstance(valor, (int, float)) and not isinstance(valor, bool):
-        return float(valor)
-    texto = _texto(valor).replace("$", "").replace(" ", "")
-    if not texto:
-        return None
-    if "," in texto and "." in texto:
-        texto = texto.replace(".", "").replace(",", ".")
-    else:
-        texto = texto.replace(",", ".")
-    try:
-        return float(texto)
-    except ValueError:
-        return None
-
-
 def _periodo_txt(valor) -> str:
     """'YYYY-MM' para DATE (mes_carterizado) o CHAR(7) (periodo)."""
     if isinstance(valor, (date, datetime)):
@@ -320,7 +311,11 @@ def detectar_cartera(nombre_archivo: str) -> str | None:
             return "itau_vencida"
         return None
     if "bit" in tokens:
-        return "bit"
+        if "castigo" in tokens:
+            return "bit_castigo"
+        if "vigente" in tokens:
+            return "bit_vigente"
+        return None
     if "sth" in tokens or "hipotecario" in tokens:
         return "sth"
     if "gm" in tokens or " general motors " in texto:
@@ -501,7 +496,7 @@ def _leer_excel(cartera: Cartera, contenido: bytes, opcionales: set[str]) -> tup
             elif canonica not in opcionales:
                 faltan.append(canonica)
         if faltan:
-            nombres = dict(zip(cartera.aliases.keys(), cartera.plantilla))
+            nombres = dict(zip((k for k in cartera.aliases if k != cartera.col_periodo), cartera.plantilla))
             raise ArchivoInvalido(
                 f"Faltan columnas en el Excel: {', '.join(nombres[c] for c in faltan)}. "
                 f"Se esperan: {', '.join(cartera.plantilla)}"
@@ -552,8 +547,7 @@ def _transform_gm(crudas: list[dict]) -> Resultado:
             "fila": c["fila"],
             "op": _texto(c["op"]),
             "ejecutivo": _texto(c["ejecutivo"]),
-            "deuda": _clean_deuda(c["deuda"]) or 0.0,
-            "bucket": _texto(c["bucket"]),
+            "deuda": 0.0,
             "mes_carterizado": _parse_mes(c["mes_carterizado"]),
         }
         motivos = []
@@ -622,9 +616,8 @@ def _transform_bit(crudas: list[dict]) -> Resultado:
         f = {
             "fila": c["fila"],
             "rut": _texto(c["rut"]),
-            "dv": _texto(c["dv"]).upper(),
-            # En cartera CASTIGO no viene nro_operacion: se guarda ''.
-            "nro_operacion": _texto(c["nro_operacion"]),
+            # BIT Castigo no lee la operacion: se guarda ''.
+            "nro_operacion": _texto(c.get("nro_operacion")),
             "usuario": _texto(c["usuario"]),
             "cartera": _texto(c["cartera"]).upper(),
             "periodo": mes.strftime("%Y-%m") if mes else None,
@@ -675,11 +668,12 @@ TRANSFORMS: dict[str, Callable[[list[dict]], Resultado]] = {
 class Proceso:
     cartera: Cartera
     res: Resultado
-    mes_carga: date | None
+    mes_carga: date
     meses_archivo: list[str]  # meses de la columna del Excel ('YYYY-MM'), si la trae
     ejecutivos: list[dict]  # [{original, nombre, origen, candidatos, filas}], uno por nombre del archivo
     opciones: list[str]  # ejecutivos conocidos, para elegir a mano en el panel
     por_mes: dict  # periodo (date o 'YYYY-MM') -> filas validas
+    otras: Counter = field(default_factory=Counter)  # filas de otra cartera de la misma tabla (BIT)
 
 
 def _cartera(codigo: str) -> Cartera:
@@ -689,14 +683,21 @@ def _cartera(codigo: str) -> Cartera:
     return cartera
 
 
-def _mes_param(mes: str) -> date | None:
+def _mes_param(mes: str) -> date:
     texto = str(mes or "").strip()
     if not texto:
-        return None
+        raise ArchivoInvalido("Elige el mes de carga")
     try:
         return datetime.strptime(texto[:7], "%Y-%m").date()
     except ValueError as exc:
         raise ArchivoInvalido(f"Mes de carga inválido: {mes} (se espera YYYY-MM)") from exc
+
+
+def _filtro_sql(cartera: Cartera) -> tuple[str, list]:
+    """' AND CARTERA = ?' y su parametro para las carteras que comparten tabla; vacio para las demas."""
+    if not cartera.filtro:
+        return "", []
+    return f" AND {cartera.filtro[0]} = ?", [cartera.filtro[1]]
 
 
 def _periodo_col(cartera: Cartera, mes: date):
@@ -712,15 +713,16 @@ def _conocidos_tabla(cartera: Cartera, objetivo: date | None) -> dict[str, str]:
     p = _periodo_col(cartera, objetivo)
     anterior = _mes_anterior_cargado(cartera, p)
     periodos = [p] + ([anterior[0]] if anterior else [])
+    filtro, params = _filtro_sql(cartera)
     # Dos consultas simples: con OR + subconsulta SQL Server elige un plan que recorre la tabla entera.
     rows = run_query(
         f"""
         SELECT DISTINCT {cartera.col_ejecutivo} AS nombre, {cartera.col_periodo} AS periodo
         FROM {cartera.tabla}
-        WHERE {cartera.col_periodo} IN ({', '.join('?' for _ in periodos)})
+        WHERE {cartera.col_periodo} IN ({', '.join('?' for _ in periodos)}){filtro}
         ORDER BY periodo
         """,
-        periodos,
+        [*periodos, *params],
     )
     conocidos: dict[str, str] = {}
     for r in rows:
@@ -740,18 +742,36 @@ def _procesar(
     if len(contenido) > MAX_BYTES:
         raise ArchivoInvalido(f"El archivo supera los {MAX_BYTES // (1024 * 1024)} MB")
 
-    opcionales = {cartera.col_periodo} if mes_carga else set()
+    # El mes viene del panel: la columna del mes en el Excel no se pide.
+    opcionales = {cartera.col_periodo}
+    if cartera.filtro:
+        opcionales.add(cartera.filtro[0].lower())
     crudas, presentes = _leer_excel(cartera, contenido, opcionales)
     if not crudas:
         raise ArchivoInvalido("El archivo no trae filas")
 
+    # Cartera fija (BIT Vigente / Castigo): sin valor se asume la del panel; las de otra cartera no se cargan.
+    otras: Counter = Counter()
+    fuera: list[dict] = []
+    if cartera.filtro:
+        col, valor = cartera.filtro[0].lower(), cartera.filtro[1]
+        propias = []
+        for c in crudas:
+            trae = _texto(c[col]).upper()
+            if trae and trae != valor:
+                otras[trae] += 1
+                fuera.append({**c, MOTIVO: f"cartera {trae}: no es {valor};"})
+            else:
+                c[col] = valor
+                propias.append(c)
+        crudas = propias
+
     meses_archivo: list[str] = []
     if cartera.col_periodo in presentes:
         meses_archivo = sorted({_periodo_txt(m) for m in (_parse_mes(c[cartera.col_periodo]) for c in crudas) if m})
-    if mes_carga:
-        # El mes elegido en el panel manda: todas las filas van a ese mes.
-        for c in crudas:
-            c[cartera.col_periodo] = mes_carga
+    # El mes elegido en el panel manda: todas las filas van a ese mes.
+    for c in crudas:
+        c[cartera.col_periodo] = mes_carga
 
     # Ejecutivos: cada nombre del archivo se lleva al ya conocido, antes de validar y deduplicar (la
     # clave de STH e Itau incluye al ejecutivo). Ver _resolver_ejecutivo.
@@ -759,8 +779,7 @@ def _procesar(
     formas = _formas_nomina()
     nomina = {_clave_nomina(v): v for v in formas.values()}
     guardadas = _equivalencias(cartera.codigo)
-    objetivo = mes_carga or max((m for m in (_parse_mes(c[cartera.col_periodo]) for c in crudas) if m), default=None)
-    en_tabla = _conocidos_tabla(cartera, objetivo)
+    en_tabla = _conocidos_tabla(cartera, mes_carga)
 
     resueltos: dict[str, Match] = {}
     filas_por_nombre: Counter = Counter()
@@ -773,6 +792,9 @@ def _procesar(
         c[cartera.col_ejecutivo] = resueltos[original].nombre if original else original
 
     res = TRANSFORMS[cartera.transform](crudas)
+    if fuera:
+        res.rechazadas.extend(fuera)
+        res.leidas += len(fuera)
     por_mes: dict = {}
     for f in res.validas:
         por_mes[f[cartera.col_periodo]] = por_mes.get(f[cartera.col_periodo], 0) + 1
@@ -781,7 +803,7 @@ def _procesar(
         for o, m in sorted(resueltos.items(), key=lambda x: _clave_nomina(x[0]))
     ]
     opciones = sorted(set(en_tabla.values()) | set(nomina.values()), key=_clave_nomina)
-    return Proceso(cartera, res, mes_carga, meses_archivo, ejecutivos, opciones, por_mes)
+    return Proceso(cartera, res, mes_carga, meses_archivo, ejecutivos, opciones, por_mes, otras)
 
 
 def _resolver(
@@ -813,7 +835,7 @@ def _resumen(p: Proceso, nombre_archivo: str) -> dict:
         "nombre": p.cartera.nombre,
         "tabla": p.cartera.tabla,
         "archivo": nombre_archivo,
-        "mes_carga": _periodo_txt(p.mes_carga) if p.mes_carga else "",
+        "mes_carga": _periodo_txt(p.mes_carga),
         "meses_archivo": p.meses_archivo,
         "leidas": p.res.leidas,
         "validas": len(p.res.validas),
@@ -835,36 +857,39 @@ def _filas_por_mes(cartera: Cartera, periodos: list) -> dict[str, int]:
     if not periodos:
         return {}
     marcas = ", ".join("?" for _ in periodos)
+    filtro, params = _filtro_sql(cartera)
     rows = run_query(
         f"""
         SELECT {cartera.col_periodo} AS periodo, COUNT(*) AS filas
         FROM {cartera.tabla}
-        WHERE {cartera.col_periodo} IN ({marcas})
+        WHERE {cartera.col_periodo} IN ({marcas}){filtro}
         GROUP BY {cartera.col_periodo}
         """,
-        periodos,
+        [*periodos, *params],
     )
     return {_periodo_txt(r["periodo"]): int(r["filas"] or 0) for r in rows}
 
 
 def _mes_anterior_cargado(cartera: Cartera, periodo) -> tuple[object, int] | None:
+    filtro, params = _filtro_sql(cartera)
     rows = run_query(
         f"""
         SELECT TOP 1 {cartera.col_periodo} AS periodo, COUNT(*) AS filas
         FROM {cartera.tabla}
-        WHERE {cartera.col_periodo} < ?
+        WHERE {cartera.col_periodo} < ?{filtro}
         GROUP BY {cartera.col_periodo}
         ORDER BY {cartera.col_periodo} DESC
         """,
-        [periodo],
+        [periodo, *params],
     )
     return (rows[0]["periodo"], int(rows[0]["filas"] or 0)) if rows else None
 
 
 def _distintos(cartera: Cartera, columna: str, periodo) -> set[str]:
+    filtro, params = _filtro_sql(cartera)
     rows = run_query(
-        f"SELECT DISTINCT {columna} AS valor FROM {cartera.tabla} WHERE {cartera.col_periodo} = ?",
-        [periodo],
+        f"SELECT DISTINCT {columna} AS valor FROM {cartera.tabla} WHERE {cartera.col_periodo} = ?{filtro}",
+        [periodo, *params],
     )
     return {str(r["valor"]).strip() for r in rows if r["valor"] is not None and str(r["valor"]).strip()}
 
@@ -877,11 +902,18 @@ def _avisos(p: Proceso, actuales: dict[str, int]) -> list[dict]:
     def aviso(nivel: str, texto: str) -> None:
         avisos.append({"nivel": nivel, "texto": texto})
 
-    if p.mes_carga and p.meses_archivo and p.meses_archivo != [_periodo_txt(p.mes_carga)]:
+    if p.meses_archivo and p.meses_archivo != [_periodo_txt(p.mes_carga)]:
+        aviso(
+            "info",
+            f"El Excel trae una columna de mes que dice {_lista(_mes_humano(m) for m in p.meses_archivo)}; "
+            f"no se usa: se carga en {_mes_humano(p.mes_carga)} (el mes elegido).",
+        )
+    if p.otras:
+        detalle = ", ".join(f"{n:,} de {nombre}".replace(",", ".") for nombre, n in sorted(p.otras.items()))
         aviso(
             "warning",
-            f"La columna del mes en el Excel dice {_lista(_mes_humano(m) for m in p.meses_archivo)}; "
-            f"se cargará como {_mes_humano(p.mes_carga)} (el mes elegido).",
+            f"El archivo trae filas de otra cartera ({detalle}): aquí solo se carga {c.filtro[1]}. "
+            "Súbelo también en la otra cartera si corresponde.",
         )
     if len(p.por_mes) > 1:
         aviso("info", f"El archivo trae {len(p.por_mes)} meses ({_lista(_mes_humano(m) for m in sorted(p.por_mes))}): se reemplazan todos.")
@@ -935,20 +967,6 @@ def _avisos(p: Proceso, actuales: dict[str, int]) -> list[dict]:
             if salen:
                 aviso("info", f"{mes_txt}: ya no vienen (estaban en {ant_txt}): {_lista(salen)}.")
 
-        # BIT: el reemplazo borra todas las carteras del mes.
-        if c.codigo == "bit":
-            ref_periodo = periodo if hoy else (anterior[0] if anterior else None)
-            if ref_periodo is not None:
-                esperadas = {x.upper() for x in _distintos(c, "CARTERA", ref_periodo)}
-                trae = {f["cartera"] for f in p.res.validas if f["periodo"] == periodo}
-                faltan = sorted(esperadas - trae)
-                if faltan:
-                    donde = f"hoy en {mes_txt}" if hoy else f"en {_mes_humano(ref_periodo)}"
-                    aviso(
-                        "warning",
-                        f"{mes_txt}: no trae la cartera {_lista(faltan)} (sí está {donde}). "
-                        f"Al cargar, {mes_txt} queda sin {_lista(faltan)}.",
-                    )
     return avisos
 
 
@@ -1029,10 +1047,12 @@ def cargar(
                 f"INSERT INTO {stg} ({', '.join(columnas)}) VALUES ({', '.join('?' for _ in columnas)})",
                 filas,
             )
-            # El periodo ya cargado se reemplaza completo, en la misma transaccion.
+            # El periodo ya cargado se reemplaza completo (en BIT, solo su cartera), en la misma transaccion.
+            filtro, params = _filtro_sql(cartera)
             cur.execute(
                 f"DELETE FROM {cartera.tabla} "
-                f"WHERE {cartera.col_periodo} IN (SELECT DISTINCT {cartera.col_periodo} FROM {stg});"
+                f"WHERE {cartera.col_periodo} IN (SELECT DISTINCT {cartera.col_periodo} FROM {stg}){filtro};",
+                *params,
             )
             eliminadas = int(cur.rowcount or 0)
             cur.execute(
@@ -1046,7 +1066,7 @@ def cargar(
     logger.info(
         "Carterizado %s cargado por %s: archivo=%s mes=%s lote=%s leidas=%s validas=%s rechazadas=%s "
         "duplicadas=%s nombres_ajustados=%s eliminadas=%s insertadas=%s",
-        cartera.codigo, usuario, nombre_archivo, resumen["mes_carga"] or "archivo", lote_id, res.leidas,
+        cartera.codigo, usuario, nombre_archivo, resumen["mes_carga"], lote_id, res.leidas,
         len(res.validas), len(res.rechazadas), res.duplicadas,
         sum(1 for e in p.ejecutivos if e["nombre"] != e["original"]), eliminadas, insertadas,
     )
@@ -1095,14 +1115,17 @@ def resumen_carteras() -> list[dict]:
     salida = []
     info = {x["codigo"]: x for x in listar_carteras()}
     for c in CARTERAS.values():
+        filtro, params = _filtro_sql(c)
         rows = run_query(
             f"""
             SELECT TOP ({MESES_RESUMEN})
                 {c.col_periodo} AS periodo, COUNT(*) AS filas, MAX(fecha_carga) AS ultima_carga
             FROM {c.tabla}
+            WHERE 1 = 1{filtro}
             GROUP BY {c.col_periodo}
             ORDER BY {c.col_periodo} DESC
-            """
+            """,
+            params,
         )
         salida.append(
             {

@@ -5,7 +5,7 @@ Solo lo abren el super admin y los usuarios con el panel asignado (auth/permissi
 Formulario de previsualizar / cargar / rechazos:
 - archivo: el Excel.
 - cartera: codigo; en previsualizar puede ir vacio (se reconoce por el nombre del archivo).
-- mes: 'YYYY-MM' para cargar todo en ese mes; vacio = el mes de la columna del Excel.
+- mes: 'YYYY-MM', obligatorio: todas las filas se cargan en ese mes (el Excel no trae columna de mes).
 - ejecutivos: JSON {nombre en el archivo: nombre elegido} con las elecciones manuales ("" = como viene).
 """
 import json

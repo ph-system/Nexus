@@ -19,6 +19,7 @@ const PANEL_STYLE = {
   danger: { color: "#dc2626", icon: "bi-shield-lock" },
   slate: { color: "#475569", icon: "bi-cloud-upload" },
   rose: { color: "#be123c", icon: "bi-file-earmark-check" },
+  lime: { color: "#4d7c0f", icon: "bi-bullseye" },
 };
 
 const ROLE_LABEL = {

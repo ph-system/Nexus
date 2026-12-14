@@ -278,7 +278,7 @@ export default function MediblesItauCard() {
         </>
       ) : (
         <div className="alert alert-warning mb-0">
-          {periodo} no tiene casos medibles: el cumplimiento de Itaú Vencida no se calcula hasta que agregues al menos un valor.
+          {periodo} no tiene casos medibles: Itaú Vencida muestra todos los casos del canal y fases fijos hasta que agregues al menos un valor.
         </div>
       )}
 

@@ -11,6 +11,7 @@ import "./pages/kpi/kpiOperacional.css";
 import "./pages/simuladores/simuladores.css";
 import "./pages/facturas/facturas.css";
 import "./pages/carterizados/carterizados.css";
+import "./pages/metas/metas.css";
 import App from "./App";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
