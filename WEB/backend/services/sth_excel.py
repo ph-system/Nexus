@@ -12,6 +12,7 @@ from __future__ import annotations
 from openpyxl import Workbook
 
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, MONEDA, NARANJO, PCT, PCT2, TITULO,
     anchos_cumplimiento, celda, columnas_grupos, formula, guardar, hoja_detalle, ratio, sin_phoenix, tabla_cumplimiento,
     valor,
@@ -87,7 +88,7 @@ def _con_fijo(fn, filas: list[dict], datos: int):
 
 def _bloque(block: dict, top: int, multiproducto: bool) -> dict:
     """Filas y columnas del cuadro de un producto que empieza en la fila top."""
-    pivot = [p for p in block["pivot_rows"] if not _es_grupal(p["ejecutivo"])]
+    pivot = ordenar_por_apellido(p for p in block["pivot_rows"] if not _es_grupal(p["ejecutivo"]))
     totales = {t["ciclo"]: t for t in block["totales_por_ciclo"]}
     ciclos = [c for c in block["ciclos"] if c in totales]
     titulos = [totales[c]["tramo"].upper() for c in ciclos]
@@ -176,11 +177,11 @@ def build_excel(periodo: str | None) -> tuple:
     multiproducto = _reglas_multiproducto(periodo)
     general = get_general_view(filtros)
     total_general = next((r for r in general if r["ejecutivo"] == "Total general"), {})
-    filas = [
+    filas = ordenar_por_apellido(
         {**r, "producto_label": PRODUCTO_LABEL.get(r["producto_trabajado"], r["producto_trabajado"])}
         for r in general
         if r["ejecutivo"] != "Total general" and not _es_grupal(r["ejecutivo"])
-    ]
+    )
     detalle = get_detail_view(filtros)
 
     wb = Workbook()
@@ -221,7 +222,7 @@ def build_excel(periodo: str | None) -> tuple:
     conteo = get_conteo(NEGOCIO, periodo)
     filas_neg = sorted(
         ({"ejecutivo": f["ejecutivo"], **f["conteos"], "total": f["total"]} for f in _negocios_con_ejecutivo(conteo["filas"])),
-        key=lambda f: f["ejecutivo"],
+        key=lambda f: por_apellido(f["ejecutivo"]),
     )
     if filas_neg:
         tabla_cumplimiento(ws, fila, "NEGOCIOS", "STH", filas_neg, [
@@ -239,7 +240,7 @@ def build_excel(periodo: str | None) -> tuple:
         if o["producto"] in bloques and (not _es_grupal(o["ejecutivo"]) or o["producto"] in con_grupal)
     ]
     operaciones.sort(key=lambda o: (
-        GENERAL_PRODUCT_ORDER.get(o["producto"], 99), TRAMO_ORDER.get(o["tramo"], 0), o["ejecutivo"], -o["deuda"],
+        GENERAL_PRODUCT_ORDER.get(o["producto"], 99), TRAMO_ORDER.get(o["tramo"], 0), por_apellido(o["ejecutivo"]), -o["deuda"],
         str(o["operacion"]),
     ))
     # Desde diciembre 2026 el carterizado llama 'Equipo Apoyo' a la cartera grupal.
@@ -259,6 +260,6 @@ def build_excel(periodo: str | None) -> tuple:
     hoja_detalle(
         wb, "NEGOCIOS",
         [("EJECUTIVO", 24, None), ("RUT", 14, None), ("TIPO", 18, None)],
-        [[f["ejecutivo"], f["rut"], f["producto_nombre"]] for f in _negocios_con_ejecutivo(get_negocios_detalle(NEGOCIO, periodo)["filas"])],
+        [[f["ejecutivo"], f["rut"], f["producto_nombre"]] for f in ordenar_por_apellido(_negocios_con_ejecutivo(get_negocios_detalle(NEGOCIO, periodo)["filas"]))],
     )
     return guardar(wb), f"STH_{periodo[:7]}.xlsx"

@@ -17,7 +17,7 @@ Agregados del panel:
 - Nombres de ejecutivos corregidos segun la nomina antes de cargar (misma regla que
   ETL/corregir_nombres.py) y avisos antes de confirmar (carga parcial, ejecutivos nuevos).
 - BIT se carga por separado: BIT Vigente y BIT Castigo comparten dbo.tmp_BIT_carterizado y cada una
-  reemplaza solo sus filas (CARTERA = VIGENTE / CASTIGO) del mes.
+  reemplaza solo sus filas (CARTERA = VIGENTE / CASTIGO, que la fija el panel) del mes.
 
 Flujo sin estado: `previsualizar` valida y muestra que meses se reemplazan; al confirmar el navegador
 reenvia el mismo archivo a `cargar`.
@@ -29,7 +29,7 @@ import re
 import unicodedata
 import uuid
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import date, datetime
 from io import BytesIO
 from typing import Callable
@@ -57,7 +57,9 @@ MESES_ES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct"
 # Encabezados aceptados, ya normalizados (ver _norm_header), en orden de preferencia.
 ALIAS_MES = ["mes_del_carterizado", "mes_carterizado", "mes_de_carterizado", "mes", "periodo", "mes_carga"]
 ALIAS_RUT = ["rut", "rut_cliente", "rut_deudor"]
-ALIAS_EJECUTIVO = ["ejecutivo", "ejecutiva", "ejecutivo_asignado", "nombre_ejecutivo"]
+ALIAS_EJECUTIVO = [
+    "ejecutivo", "ejecutiva", "carterizado", "usuario", "usuaria", "ejecutivo_asignado", "nombre_ejecutivo"
+]
 ALIAS_OP = ["op", "operacion", "nro_operacion", "n_operacion", "numero_operacion", "num_operacion", "no_operacion"]
 
 
@@ -137,28 +139,31 @@ def _cartera_sct(codigo: str, nombre: str, tabla: str) -> Cartera:
     )
 
 
-def _cartera_bit(codigo: str, nombre: str, valor: str, con_operacion: bool) -> Cartera:
-    # CASTIGO no usa operacion (su productividad cruza solo por RUT): no se pide y se guarda ''.
-    operacion = {"nro_operacion": ["nro_operacion", "operacion", "op", "n_operacion", "numero_operacion"]}
+def _cartera_bit(codigo: str, nombre: str, valor: str, clave: str) -> Cartera:
+    """BIT Vigente / Castigo: misma tabla, CARTERA la fija el panel (el Excel no la trae). Cada una pide
+    solo la columna con que cruza su productividad: Vigente la operacion (rut queda NULL) y Castigo el
+    RUT (nro_operacion queda '')."""
+    claves = {
+        "rut": (ALIAS_RUT, "RUT"),
+        "nro_operacion": (["nro_operacion", "operacion", "op", "n_operacion", "numero_operacion"], "NRO_OPERACION"),
+    }
     return Cartera(
         codigo=codigo,
         nombre=nombre,
         tabla="dbo.tmp_BIT_carterizado",
         aliases={
-            "rut": ALIAS_RUT,
-            **(operacion if con_operacion else {}),
-            "usuario": ["usuario", *ALIAS_EJECUTIVO],
-            "cartera": ["cartera"],
+            clave: claves[clave][0],
+            "usuario": ALIAS_EJECUTIVO,
             "periodo": ["periodo", "mes_carterizado", "mes_del_carterizado", "mes"],
         },
-        plantilla=["RUT", *(["NRO_OPERACION"] if con_operacion else []), "USUARIO", "CARTERA"],
+        plantilla=[claves[clave][1], "USUARIO"],
         transform="bit",
         col_periodo="periodo",
         col_ejecutivo="usuario",
         staging=[
             ("periodo", "CHAR(7) NOT NULL"),
             ("fecha_carga", "DATETIME2 NOT NULL"),
-            ("rut", "NVARCHAR(20) NOT NULL"),
+            ("rut", "NVARCHAR(20) NULL"),
             ("nro_operacion", "NVARCHAR(50) NOT NULL"),
             ("usuario", "NVARCHAR(100) NOT NULL"),
             ("cartera", "NVARCHAR(100) NOT NULL"),
@@ -176,7 +181,7 @@ CARTERAS: dict[str, Cartera] = {
             nombre="GM",
             tabla="dbo.tmp_carterizado_GM",
             aliases={
-                "op": ALIAS_OP,
+                "op": [*ALIAS_OP, "agreement_number", "fld_agreement_number"],
                 "ejecutivo": ALIAS_EJECUTIVO,
                 "mes_carterizado": ALIAS_MES,
             },
@@ -198,8 +203,8 @@ CARTERAS: dict[str, Cartera] = {
         _cartera_rut_ejecutivo("itau_vencida", "Itaú Vencida", "dbo.tmp_carterizado_ITAU_VENCIDA"),
         _cartera_sct("sct", "SCT", "dbo.tmp_carterizado_SCT"),
         _cartera_sct("sc_mt_telefonia", "SC MT Telefonía", "dbo.tmp_carterizado_SC_MT_TELEFONIA"),
-        _cartera_bit("bit_vigente", "BIT Vigente", "VIGENTE", con_operacion=True),
-        _cartera_bit("bit_castigo", "BIT Castigo", "CASTIGO", con_operacion=False),
+        _cartera_bit("bit_vigente", "BIT Vigente", "VIGENTE", clave="nro_operacion"),
+        _cartera_bit("bit_castigo", "BIT Castigo", "CASTIGO", clave="rut"),
     ]
 }
 
@@ -288,6 +293,10 @@ def _mes_humano(valor) -> str:
         return texto
 
 
+def _miles(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
 def _lista(nombres, maximo: int = 8) -> str:
     nombres = list(nombres)
     texto = ", ".join(nombres[:maximo])
@@ -363,6 +372,8 @@ def _clave_nomina(nombre: str) -> str:
 #   2. mismo nombre (sin acentos ni mayusculas) entre los ya cargados en la cartera: se usa su forma;
 #   3. parecido: los nombres de uno estan todos dentro del otro (minimo 2 palabras), contra los ya
 #      cargados en la cartera y la nomina. Solo se reemplaza si hay un unico candidato.
+#   Un solo nombre ("VERONICA") se busca solo entre los de la cartera (mes que se carga y el anterior):
+#   si uno solo lo lleva ("Veronica Díaz"), se usa ese.
 
 EQUIVALENCIAS = "dbo.carterizado_equivalencias"
 _PARTICULAS = {"DE", "DEL", "LA", "LAS", "LOS", "Y"}
@@ -448,9 +459,17 @@ class Match:
 
 def _resolver_ejecutivo(original: str, en_tabla: dict[str, str], nomina: dict[str, str]) -> Match:
     clave = _clave_nomina(original)
+    tokens = _tokens(original)
+    # Un solo nombre ("VERONICA"): se busca solo entre los de la cartera (mes que se carga y el anterior),
+    # no en la nomina (hay demasiadas personas con el mismo nombre). Gana sobre un "VERONICA" ya cargado.
+    if len(tokens) == 1:
+        candidatos = sorted({n for k, n in en_tabla.items() if len(_tokens(k)) > 1 and tokens <= _tokens(k)})
+        if len(candidatos) == 1:
+            return Match(original, candidatos[0], "parecido", [])
+        if len(candidatos) > 1:
+            return Match(original, original, "ambiguo", candidatos)
     if clave in en_tabla:
         return Match(original, en_tabla[clave], "tabla", [])
-    tokens = _tokens(original)
     # Primero contra los ya cargados en la cartera: su forma es la que cruza en la productividad.
     candidatos = sorted({n for k, n in en_tabla.items() if _parecido(tokens, _tokens(k))})
     if len(candidatos) == 1:
@@ -613,29 +632,29 @@ def _transform_bit(crudas: list[dict]) -> Resultado:
     validas, rechazadas = [], []
     for c in crudas:
         mes = _parse_mes(c["periodo"])
+        # Vigente trae solo la operacion y Castigo solo el RUT (ver _cartera_bit).
         f = {
             "fila": c["fila"],
-            "rut": _texto(c["rut"]),
-            # BIT Castigo no lee la operacion: se guarda ''.
-            "nro_operacion": _texto(c.get("nro_operacion")),
+            "rut": _texto(c["rut"]) or None if "rut" in c else None,
+            "nro_operacion": _texto(c["nro_operacion"]) if "nro_operacion" in c else "",
             "usuario": _texto(c["usuario"]),
-            "cartera": _texto(c["cartera"]).upper(),
+            "cartera": c["cartera"],
             "periodo": mes.strftime("%Y-%m") if mes else None,
         }
         motivos = []
-        if not f["rut"]:
+        if "rut" in c and not f["rut"]:
             motivos.append("rut vacio;")
+        if "nro_operacion" in c and not f["nro_operacion"]:
+            motivos.append("operacion vacia;")
         if not f["usuario"]:
             motivos.append("usuario vacio;")
-        if not f["cartera"]:
-            motivos.append("cartera vacia;")
         if f["periodo"] is None:
             motivos.append("periodo invalido;")
         if not _rechazar(f, motivos, rechazadas):
             validas.append(f)
 
-    # Con operacion no se repite (periodo, operacion); sin operacion (CASTIGO) solo se descarta la misma
-    # fila (periodo, rut, cartera). A diferencia de las otras carteras, estos duplicados van a rechazos.
+    # Vigente: no se repite (periodo, operacion); Castigo: no se repite (periodo, rut). A diferencia de
+    # las otras carteras, estos duplicados van a rechazos.
     def clave(f: dict) -> tuple:
         if f["nro_operacion"]:
             return ("op", f["periodo"], f["nro_operacion"])
@@ -673,7 +692,6 @@ class Proceso:
     ejecutivos: list[dict]  # [{original, nombre, origen, candidatos, filas}], uno por nombre del archivo
     opciones: list[str]  # ejecutivos conocidos, para elegir a mano en el panel
     por_mes: dict  # periodo (date o 'YYYY-MM') -> filas validas
-    otras: Counter = field(default_factory=Counter)  # filas de otra cartera de la misma tabla (BIT)
 
 
 def _cartera(codigo: str) -> Cartera:
@@ -744,27 +762,14 @@ def _procesar(
 
     # El mes viene del panel: la columna del mes en el Excel no se pide.
     opcionales = {cartera.col_periodo}
-    if cartera.filtro:
-        opcionales.add(cartera.filtro[0].lower())
     crudas, presentes = _leer_excel(cartera, contenido, opcionales)
     if not crudas:
         raise ArchivoInvalido("El archivo no trae filas")
 
-    # Cartera fija (BIT Vigente / Castigo): sin valor se asume la del panel; las de otra cartera no se cargan.
-    otras: Counter = Counter()
-    fuera: list[dict] = []
+    # BIT Vigente / Castigo: la cartera la fija el panel (el Excel no trae columna CARTERA).
     if cartera.filtro:
-        col, valor = cartera.filtro[0].lower(), cartera.filtro[1]
-        propias = []
         for c in crudas:
-            trae = _texto(c[col]).upper()
-            if trae and trae != valor:
-                otras[trae] += 1
-                fuera.append({**c, MOTIVO: f"cartera {trae}: no es {valor};"})
-            else:
-                c[col] = valor
-                propias.append(c)
-        crudas = propias
+            c[cartera.filtro[0].lower()] = cartera.filtro[1]
 
     meses_archivo: list[str] = []
     if cartera.col_periodo in presentes:
@@ -792,9 +797,6 @@ def _procesar(
         c[cartera.col_ejecutivo] = resueltos[original].nombre if original else original
 
     res = TRANSFORMS[cartera.transform](crudas)
-    if fuera:
-        res.rechazadas.extend(fuera)
-        res.leidas += len(fuera)
     por_mes: dict = {}
     for f in res.validas:
         por_mes[f[cartera.col_periodo]] = por_mes.get(f[cartera.col_periodo], 0) + 1
@@ -803,7 +805,7 @@ def _procesar(
         for o, m in sorted(resueltos.items(), key=lambda x: _clave_nomina(x[0]))
     ]
     opciones = sorted(set(en_tabla.values()) | set(nomina.values()), key=_clave_nomina)
-    return Proceso(cartera, res, mes_carga, meses_archivo, ejecutivos, opciones, por_mes, otras)
+    return Proceso(cartera, res, mes_carga, meses_archivo, ejecutivos, opciones, por_mes)
 
 
 def _resolver(
@@ -908,13 +910,6 @@ def _avisos(p: Proceso, actuales: dict[str, int]) -> list[dict]:
             f"El Excel trae una columna de mes que dice {_lista(_mes_humano(m) for m in p.meses_archivo)}; "
             f"no se usa: se carga en {_mes_humano(p.mes_carga)} (el mes elegido).",
         )
-    if p.otras:
-        detalle = ", ".join(f"{n:,} de {nombre}".replace(",", ".") for nombre, n in sorted(p.otras.items()))
-        aviso(
-            "warning",
-            f"El archivo trae filas de otra cartera ({detalle}): aquí solo se carga {c.filtro[1]}. "
-            "Súbelo también en la otra cartera si corresponde.",
-        )
     if len(p.por_mes) > 1:
         aviso("info", f"El archivo trae {len(p.por_mes)} meses ({_lista(_mes_humano(m) for m in sorted(p.por_mes))}): se reemplazan todos.")
     cambiados = [e for e in p.ejecutivos if e["nombre"] != e["original"]]
@@ -946,12 +941,12 @@ def _avisos(p: Proceso, actuales: dict[str, int]) -> list[dict]:
             menos = round((1 - filas / referencia) * 100)
             aviso(
                 "warning",
-                f"{mes_txt}: trae {menos}% menos filas que {ref_txt} ({filas:,} contra {referencia:,}). "
-                "Si es un archivo parcial, al cargar se pierden las demás filas del mes.".replace(",", "."),
+                f"{mes_txt}: trae {menos}% menos filas que {ref_txt} ({_miles(filas)} contra {_miles(referencia)}). "
+                "Si es un archivo parcial, al cargar se pierden las demás filas del mes.",
             )
         elif referencia and filas > referencia * UMBRAL_MAS:
             mas = round((filas / referencia - 1) * 100)
-            aviso("info", f"{mes_txt}: trae {mas}% más filas que {ref_txt} ({filas:,} contra {referencia:,}).".replace(",", "."))
+            aviso("info", f"{mes_txt}: trae {mas}% más filas que {ref_txt} ({_miles(filas)} contra {_miles(referencia)}).")
 
         # Ejecutivos: contra el mes anterior cargado.
         if anterior:

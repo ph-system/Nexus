@@ -40,6 +40,7 @@ from openpyxl.utils import get_column_letter
 
 import cache
 from database import get_connection, run_query, run_query_sets
+from services import itau_factura_ajustes
 from services._comunes import in_list
 from services.apelacion.comun import (
     MAX_BYTES,
@@ -96,6 +97,7 @@ COLUMNAS = {
     "canal_pago": ("CANAL_DE_PAGO",),
     "observacion": ("OBSERVACION",),
     "flag_normalizado": ("FLAG_NORMALIZADO",),
+    "flag_rene": ("FLAG_RENE_MES",),
     "saldo_contenido": ("SALDO_CONTENIDO",),
     "saldo_normalizado": ("SALDO_NORMALIZADO",),
     "gasto_cobranza": ("GASTO_COBRANZA",),
@@ -110,7 +112,7 @@ CAMPOS_TABLA = (
     "fila", "rut", "dv", "operacion", "oper7", "cartera", "producto", "tipo", "fase", "canal",
     "fecha_asignacion", "fecha_pago", "fecha_gestion", "glosa_gestion", "canal_pago", "observacion",
     "flag_normalizado", "saldo_contenido", "saldo_normalizado", "gasto_cobranza", "porcentaje", "honorario",
-    "tope", "glosa_honorario",
+    "tope", "glosa_honorario", "flag_rene_mes",
 )
 
 
@@ -177,6 +179,7 @@ def leer(contenido: bytes) -> list[dict]:
             operacion = texto(v("operacion"))
             fase = numero(v("fase"))
             flag = numero(v("flag_normalizado"))
+            rene = numero(v("flag_rene"))
             filas.append({
                 "fila": n,
                 "rut": rut,
@@ -202,6 +205,7 @@ def leer(contenido: bytes) -> list[dict]:
                 "honorario": numero(v("honorario")),
                 "tope": (texto(v("tope")) or "")[:30] or None,
                 "glosa_honorario": (texto(v("glosa_honorario")) or "").upper()[:60] or None,
+                "flag_rene_mes": int(rene) if rene is not None else None,
             })
     finally:
         wb.close()
@@ -266,6 +270,9 @@ def cargar(periodo_valor: str, nombre_archivo: str, contenido: bytes, usuario: s
         cn.commit()
     logger.info("Factura %s %s cargada por %s: archivo=%s filas=%s", NEGOCIO, periodo, usuario, nombre_archivo, len(filas))
     resultado = dict(analizar(periodo_txt(periodo)))
+    # Vigente y Vencida se ajustan con la factura del mes: lo no pagado y no apelable queda guardado aqui
+    # (el analisis tarda demasiado para hacerlo en cada consulta).
+    itau_factura_ajustes.guardar_excluidas(resultado)
     resultado["aviso"] = _aviso_mes(periodo, filas)
     return resultado
 
@@ -723,6 +730,7 @@ def _analizar(periodo: date, carga: dict) -> dict:
             "fila": f["fila"],
             "cartera": f["cartera"],
             "rut": f["rut"],
+            "oper7": f["oper7"],
             "dv": f["dv"],
             "tope": f["tope"],
             "operacion": c.get("oper_crm") and c["oper_crm"].lstrip("0") or f["operacion"],
@@ -760,6 +768,7 @@ def _analizar(periodo: date, carga: dict) -> dict:
             "fila": None,
             "cartera": cartera,
             "rut": n["rut"],
+            "oper7": n["oper7"],
             "dv": None,
             "operacion": (n["oper"] or "").lstrip("0"),
             "producto": n["tipo_cartera"],

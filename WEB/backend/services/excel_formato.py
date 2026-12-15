@@ -4,6 +4,7 @@ Hoja de cumplimientos con tablas de META / AVANCE / %CUMPL (los % son formulas) 
 """
 from __future__ import annotations
 
+import unicodedata
 from io import BytesIO
 
 from openpyxl import Workbook
@@ -203,6 +204,30 @@ def anchos_cumplimiento(ws, columnas: int = 18) -> None:
     ws.column_dimensions["C"].width = 30
     for c in range(4, columnas):
         ws.column_dimensions[col(c)].width = 15
+
+
+# Filas que no son una persona (cartera grupal, sin ejecutivo, total): van al final, despues de las personas.
+_NO_PERSONA = ("PHOENIX", "GRUPAL", "EQUIPO ", "SIN ", "TOTAL")
+
+
+def por_apellido(nombre) -> tuple:
+    """Clave para ordenar por apellido los nombres escritos 'Nombre Apellido' (el nombre se sigue mostrando igual).
+    Apellido = la ultima palabra; con 4 o mas palabras ('Nombre Nombre Apellido Apellido'), las dos ultimas.
+    Sin tildes ni mayusculas; a igual apellido, por el nombre completo."""
+    texto = " ".join(
+        unicodedata.normalize("NFKD", str(nombre or "")).encode("ascii", "ignore").decode().upper().split()
+    )
+    if not texto:
+        return (2, "", "")
+    if (texto + " ").startswith(_NO_PERSONA):
+        return (1, texto, texto)
+    palabras = texto.split()
+    apellido = " ".join(palabras[2:]) if len(palabras) >= 4 else palabras[-1]
+    return (0, apellido, texto)
+
+
+def ordenar_por_apellido(filas, key: str = "ejecutivo") -> list[dict]:
+    return sorted(filas, key=lambda f: por_apellido(f.get(key)))
 
 
 def sin_phoenix(filas) -> list[dict]:

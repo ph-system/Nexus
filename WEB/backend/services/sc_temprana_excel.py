@@ -11,6 +11,7 @@ from __future__ import annotations
 from openpyxl import Workbook
 
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     ENTERO, FECHA, MONEDA, NARANJO, PCT2, TITULO,
     anchos_cumplimiento, formula, guardar, hoja_detalle, ratio, sin_phoenix, tabla_cumplimiento, valor,
 )
@@ -66,7 +67,7 @@ def build_excel(periodo: str | None) -> tuple:
     # Solo las ejecutivas con cartera en los tramos medidos.
     filas = sorted(
         (r for r in ciclo if r["ejecutivo"] != "Total" and any(r.get(k) for k in claves)),
-        key=lambda r: r["ejecutivo"],
+        key=lambda r: por_apellido(r["ejecutivo"]),
     )
 
     wb = Workbook()
@@ -83,7 +84,7 @@ def build_excel(periodo: str | None) -> tuple:
     conteo = get_conteo(NEGOCIO, periodo)
     filas_neg = sorted(
         ({"ejecutivo": f["ejecutivo"], **f["conteos"], "total": f["total"]} for f in _sin_ejecutivo(conteo["filas"])),
-        key=lambda f: f["ejecutivo"],
+        key=lambda f: por_apellido(f["ejecutivo"]),
     )
     if filas_neg:
         tabla_cumplimiento(ws, fila, "NEGOCIOS", "TEMPRANA", filas_neg, [
@@ -96,7 +97,7 @@ def build_excel(periodo: str | None) -> tuple:
 
     operaciones = sorted(
         get_detalle_excel(periodo),
-        key=lambda r: (r["ejecutivo"], r["tramo"], -float(r["deuda"] or 0), str(r["operacion"])),
+        key=lambda r: (por_apellido(r["ejecutivo"]), r["tramo"], -float(r["deuda"] or 0), str(r["operacion"])),
     )
     gestion_cols = [("USUARIO GESTIÓN", 17, None), ("RESPUESTA GESTIÓN", 34, None), ("FECHA GESTIÓN", 14, FECHA),
                     ("TELÉFONO", 13, None)] if MOSTRAR_GESTIONES else []
@@ -115,7 +116,7 @@ def build_excel(periodo: str | None) -> tuple:
         ],
     )
     # Tramo de cada negocio: el ultimo del mes en el bench hasta la foto ("-" si no esta).
-    negocios = _sin_ejecutivo(get_negocios_detalle(NEGOCIO, periodo)["filas"])
+    negocios = ordenar_por_apellido(_sin_ejecutivo(get_negocios_detalle(NEGOCIO, periodo)["filas"]))
     tramo_de = get_tramos_mes(periodo, [f["operacion"] for f in negocios])
     hoja_detalle(
         wb, "NEGOCIOS",

@@ -8,11 +8,6 @@ import { saveDownload } from "../../utils/download";
 import useExcelDownload from "../../hooks/useExcelDownload";
 import { formatMoney } from "../../utils/format";
 
-// Deuda en millones para que la tabla quepa sin scroll horizontal.
-function formatMM(value) {
-  return `$${new Intl.NumberFormat("es-CL", { maximumFractionDigits: 0 }).format(Number(value || 0) / 1000000)} MM`;
-}
-
 function formatRecovero(value) {
   return `$${formatMoney(value)}`;
 }
@@ -89,15 +84,15 @@ const TRAMOS_DEUDA = [
 const TRAMO_LABEL = Object.fromEntries(TRAMOS_DEUDA.map(({ key, label }) => [key, label]));
 
 function emptyNegocio() {
-  return { q_negocios: 0, recupero: 0 };
+  return { q_negocios: 0 };
 }
 
 function addNegocio(target, row) {
   target.q_negocios += Number(row.q_negocios || 0);
-  target.recupero += Number(row.recupero || 0);
 }
 
-// Negocios: una fila por ejecutivo con reprogramaciones y recupero por tramo de deuda.
+// Negocios: una fila por ejecutivo con la cantidad de reprogramaciones por tramo de deuda (el recupero de las
+// reprogramaciones no se muestra).
 // La fila "Total" acumula todos los ejecutivos.
 function pivotNegocios(rows) {
   const nueva = (ejecutivo) => ({ ejecutivo, tramos: Object.fromEntries(TRAMOS_DEUDA.map(({ key }) => [key, emptyNegocio()])), total: emptyNegocio() });
@@ -129,7 +124,6 @@ function totalByCartera(rows) {
       return [
         key,
         {
-          deuda: items.reduce((acc, row) => acc + Number(row.deuda || 0), 0),
           recupero: items.reduce((acc, row) => acc + Number(row.recupero || 0), 0),
           pct_aporte: items.reduce((acc, row) => acc + Number(row.pct_aporte || 0), 0),
         },
@@ -147,7 +141,7 @@ export default function LaAraucanaPage() {
   const [allRows, setAllRows] = useState([]);
   const [allNegocios, setAllNegocios] = useState({ rows: [], detalle: [], sin_gestion: null });
   const [detail, setDetail] = useState({ rows: [], total: 0, usuarios: [] });
-  const [detailFilters, setDetailFilters] = useState({ buscar: "", tipo_cartera: "", usuario_gestion: "", con_pago: "" });
+  const [detailFilters, setDetailFilters] = useState({ buscar: "", tipo_cartera: "", usuario_gestion: "" });
   const [detailSearch, setDetailSearch] = useState("");
   const [detailPage, setDetailPage] = useState(1);
   const [detailPageSize, setDetailPageSize] = useState(100);
@@ -286,7 +280,7 @@ export default function LaAraucanaPage() {
     return () => window.clearTimeout(timer);
   }, [detailSearch]);
 
-  // El detalle se pagina y filtra en el servidor: son todos los folios asignados del mes.
+  // El detalle se pagina y filtra en el servidor: solo los folios con recupero del mes (sin la asignacion).
   useEffect(() => {
     if (!selected.periodo || view !== "detalle") {
       return;
@@ -368,11 +362,10 @@ export default function LaAraucanaPage() {
 
   // Un ejecutivo sin datos en una cartera se muestra en cero.
   function renderCarteraCells(row, key, isTotal) {
-    const data = row || { deuda: 0, recupero: 0, pct_aporte: 0 };
+    const data = row || { recupero: 0, pct_aporte: 0 };
     return (
       <React.Fragment key={key}>
-        <td className="pd-num pd-group-start">{formatMM(data.deuda)}</td>
-        <td className="pd-num">{formatRecovero(data.recupero)}</td>
+        <td className="pd-num pd-group-start">{formatRecovero(data.recupero)}</td>
         <td className="pd-num">
           {sinAporte(data.pct_aporte) ? (
             <span className="pd-cell-muted">—</span>
@@ -388,7 +381,6 @@ export default function LaAraucanaPage() {
     return (
       <React.Fragment key={key}>
         <td className="pd-num pd-group-start">{formatMoney(data.q_negocios)}</td>
-        <td className="pd-num">{formatRecovero(data.recupero)}</td>
       </React.Fragment>
     );
   }
@@ -450,13 +442,6 @@ export default function LaAraucanaPage() {
                 ))}
               </select>
             </Field>
-            <Field label="Con pago">
-              <select className="form-select" value={detailFilters.con_pago} onChange={(e) => onDetailFilter("con_pago", e.target.value)}>
-                <option value="">Todos</option>
-                <option value="1">Si</option>
-                <option value="0">No</option>
-              </select>
-            </Field>
             <Field label="Usuario Gestión">
               <select className="form-select" value={detailFilters.usuario_gestion} onChange={(e) => onDetailFilter("usuario_gestion", e.target.value)}>
                 <option value="">Todos</option>
@@ -509,13 +494,13 @@ export default function LaAraucanaPage() {
                 <tr>
                   <th rowSpan={2}>Ejecutivo</th>
                   {CARTERAS.map(({ key, label }, idx) => (
-                    <th key={key} colSpan={3} className={`pd-th-group-${(idx % 2) + 1} pd-group-start`}>{label}</th>
+                    <th key={key} colSpan={2} className={`pd-th-group-${(idx % 2) + 1} pd-group-start`}>{label}</th>
                   ))}
                   <th rowSpan={2} className="pd-num pd-th-key pd-group-start">Aporte Final</th>
                 </tr>
                 <tr>
                   {CARTERAS.map(({ key }, idx) =>
-                    ["Deuda", "Recupero", "Cumplimiento"].map((label, subIdx) => (
+                    ["Recupero", "Cumplimiento"].map((label, subIdx) => (
                       <th key={`${key}-${label}`} className={`pd-num pd-th-sub-${(idx % 2) + 1}${subIdx === 0 ? " pd-group-start" : ""}`}>
                         {label}
                       </th>
@@ -537,7 +522,7 @@ export default function LaAraucanaPage() {
                     </td>
                   </tr>
                 ))}
-                {!executiveRows.length && <EmptyRow colSpan={CARTERAS.length * 3 + 2} />}
+                {!executiveRows.length && <EmptyRow colSpan={CARTERAS.length * 2 + 2} />}
                 {executiveRows.length > 0 && (
                   <tr className="pd-row-total">
                     <td>Total general</td>
@@ -564,17 +549,15 @@ export default function LaAraucanaPage() {
                 <tr>
                   <th rowSpan={2}>Ejecutivo</th>
                   {[...tramosNegocio, { key: "TOTAL", label: "Total" }].map(({ key, label }, idx) => (
-                    <th key={key} colSpan={2} className={`pd-th-group-${(idx % 2) + 1} pd-group-start`}>{label}</th>
+                    <th key={key} className={`pd-th-group-${(idx % 2) + 1} pd-group-start`}>{label}</th>
                   ))}
                 </tr>
                 <tr>
-                  {[...tramosNegocio, { key: "TOTAL" }].map(({ key }, idx) =>
-                    ["Reprogramación", "Recupero"].map((label, subIdx) => (
-                      <th key={`${key}-${label}`} className={`pd-num pd-th-sub-${(idx % 2) + 1}${subIdx === 0 ? " pd-group-start" : ""}`}>
-                        {label}
-                      </th>
-                    ))
-                  )}
+                  {[...tramosNegocio, { key: "TOTAL" }].map(({ key }, idx) => (
+                    <th key={`${key}-reprog`} className={`pd-num pd-th-sub-${(idx % 2) + 1} pd-group-start`}>
+                      Reprogramación
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
@@ -585,7 +568,7 @@ export default function LaAraucanaPage() {
                     {renderNegocioCells(row.total, "TOTAL")}
                   </tr>
                 ))}
-                {!negocioRows.length && <EmptyRow colSpan={tramosNegocio.length * 2 + 3} />}
+                {!negocioRows.length && <EmptyRow colSpan={tramosNegocio.length + 2} />}
                 {negocioRows.length > 0 && (
                   <tr className="pd-row-total">
                     <td>Total</td>
@@ -625,7 +608,6 @@ export default function LaAraucanaPage() {
                   <th>Folio</th>
                   <th>RUT</th>
                   <th>Cartera</th>
-                  <th className="pd-num">Deuda</th>
                   <th className="pd-num">Recupero</th>
                   <th>Ejecutivo</th>
                   <th>Usuario Gestión</th>
@@ -641,7 +623,6 @@ export default function LaAraucanaPage() {
                     <td>{row.folio}</td>
                     <td>{row.rut}</td>
                     <td>{row.tipo_cartera}</td>
-                    <td className="pd-num">{formatRecovero(row.deuda)}</td>
                     <td className="pd-num">{formatRecovero(row.recupero)}</td>
                     <td>{row.ejecutivo || "-"}</td>
                     <td>{row.usuario_gestion || "SIN GESTION"}</td>
@@ -651,7 +632,7 @@ export default function LaAraucanaPage() {
                     <td>{row.telefono || "-"}</td>
                   </tr>
                 ))}
-                {!detail.rows.length && <EmptyRow colSpan={11} />}
+                {!detail.rows.length && <EmptyRow colSpan={10} />}
               </tbody>
             </table>
           </div>
@@ -676,7 +657,6 @@ export default function LaAraucanaPage() {
                   <th>Cartera</th>
                   <th>Fecha negocio</th>
                   <th className="pd-num">Monto deuda</th>
-                  <th className="pd-num">Recupero</th>
                   {tramosNegocio.length > 0 && <th>Tramo deuda</th>}
                 </tr>
               </thead>
@@ -689,11 +669,10 @@ export default function LaAraucanaPage() {
                     <td>{row.tipo_cartera}</td>
                     <td>{formatFecha(row.fecha_pago)}</td>
                     <td className="pd-num">{row.deuda === null || row.deuda === undefined ? "" : formatRecovero(row.deuda)}</td>
-                    <td className="pd-num">{formatRecovero(row.recupero)}</td>
                     {tramosNegocio.length > 0 && <td>{TRAMO_LABEL[row.tramo_deuda] || ""}</td>}
                   </tr>
                 ))}
-                {!detalleVisible.length && <EmptyRow colSpan={tramosNegocio.length > 0 ? 8 : 7} />}
+                {!detalleVisible.length && <EmptyRow colSpan={tramosNegocio.length > 0 ? 7 : 6} />}
               </tbody>
             </table>
           </div>

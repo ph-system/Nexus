@@ -501,6 +501,15 @@ export async function deleteItauMedible(filtro) {
   return body;
 }
 
+export async function clearItauMedibles(periodo) {
+  const res = await apiFetch(withQuery(`${API_BASE}/api/administrativas/itau/medibles/todos`, { periodo }), { method: "DELETE" });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(body?.detail || "No se pudieron limpiar los casos medibles");
+  }
+  return body;
+}
+
 export async function fetchNegociosCargas() {
   const res = await apiFetch(`${API_BASE}/api/administrativas/negocios/cargas`);
   const body = await res.json().catch(() => ({}));
@@ -635,40 +644,6 @@ export async function downloadContactabilidadItauDetalle(filters) {
   );
 }
 
-export async function fetchRrhhPeriodos() {
-  const res = await apiFetch(`${API_BASE}/api/rrhh/periodos`);
-  if (!res.ok) {
-    throw new Error("No se pudieron cargar los meses disponibles");
-  }
-  const body = await res.json();
-  return body.periodos || [];
-}
-
-export async function fetchRrhhNegocios(periodo) {
-  const res = await apiFetch(withQuery(`${API_BASE}/api/rrhh/negocios`, { periodo }));
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.detail || "No se pudieron cargar los negocios del mes");
-  }
-  return body.negocios || [];
-}
-
-export async function fetchRrhhPlanilla(periodo, negocio) {
-  const res = await apiFetch(withQuery(`${API_BASE}/api/rrhh/planilla`, { periodo, negocio }));
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(body?.detail || "No se pudo cargar la planilla del negocio");
-  }
-  return body;
-}
-
-export async function downloadRrhhPlanilla(periodo, negocio) {
-  return downloadExcelFile(
-    withQuery(`${API_BASE}/api/rrhh/export`, { periodo, negocio }),
-    `Cumplimiento_${negocio}_${periodo || "periodo"}.xlsx`
-  );
-}
-
 export async function downloadProcuradoresExcel(periodo) {
   return downloadExcelFile(
     withQuery(`${API_BASE}/api/procuradores/export`, { periodo }),
@@ -723,13 +698,6 @@ export async function downloadItauVigenteExcel(fecha_carga) {
   return downloadExcelFile(
     withQuery(`${API_BASE}/api/itau-vigente/export`, { fecha_carga }),
     `Itau_Vigente_${fecha_carga || "fecha"}.xlsx`
-  );
-}
-
-export async function downloadRrhhConsolidado(periodo) {
-  return downloadExcelFile(
-    withQuery(`${API_BASE}/api/rrhh/export`, { periodo }),
-    `Cumplimientos_Campanas_${periodo || "periodo"}.xlsx`
   );
 }
 

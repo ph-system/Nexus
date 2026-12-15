@@ -4,6 +4,7 @@ from datetime import date, datetime
 
 from cache import cached_view
 from database import run_query
+from services import itau_factura_ajustes
 from services._comunes import cap_fraccion as _cap, clean_text as _clean_text, in_list as _in_list, periodo_from_fecha as _periodo_from_fecha, razon as _safe_div
 
 
@@ -458,6 +459,7 @@ def _general(fecha_carga: str) -> dict:
         b.Producto,
         b.Fase,
         b.RUT,
+        b.OPER,
         COUNT(*) AS Operaciones,
         SUM(b.SALDO_INI) AS Saldo_Ini,
         SUM(CASE WHEN {CONTENIDO_VALIDO_SQL} THEN b.SALDO_CONT ELSE 0 END) AS Saldo_Cont
@@ -466,16 +468,21 @@ def _general(fecha_carga: str) -> dict:
         ON p.RUT = b.RUT
     LEFT JOIN gestion ge
         ON ge.RUT = b.RUT
-    GROUP BY b.Ejecutivo, b.Producto, b.Fase, b.RUT
+    GROUP BY b.Ejecutivo, b.Producto, b.Fase, b.RUT, b.OPER
     -- Ver _cobertura_terreno: sin el hint el cruce con el CRM se va a nested loops y no termina.
     OPTION (HASH JOIN)
     """
     )
 
     metas = _load_metas(periodo)
+    ajuste = itau_factura_ajustes.ajustes(periodo)
+    excluidas = ajuste["excluidas"] if ajuste else {}
     por_ejecutivo: dict[str, dict] = {}
     total = _empty_acc()
     for row in run_query(sql, tuple(params)):
+        # Lo que el banco no pago en la factura y no se puede apelar no cuenta como contenido.
+        if itau_factura_ajustes.clave(row.get("RUT"), row.get("OPER")) in excluidas:
+            row["Saldo_Cont"] = 0.0
         nombre = row.get("Ejecutivo") or DEFAULT_EXECUTIVE
         acc = por_ejecutivo.setdefault(nombre, _empty_acc())
         acc["casos"].add(row.get("RUT"))
@@ -515,6 +522,7 @@ def _general(fecha_carga: str) -> dict:
         "metas": metas_vista,
         "filtros_medibles": filtros_medibles,
         "medibles_configurados": medibles_configurados,
+        "ajuste_factura": ajuste["resumen"] if ajuste else None,
         "meta_cobertura_terreno": META_COBERTURA_TERRENO,
         "rows": rows,
         "total": total_result,
@@ -562,6 +570,8 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
     fecha_carga = _parse_fecha_carga(filters.get("fecha_carga"))
     periodo = _periodo_from_fecha(fecha_carga)
     metas = _load_metas(periodo)
+    ajuste = itau_factura_ajustes.ajustes(periodo)
+    excluidas = ajuste["excluidas"] if ajuste else {}
     cte_sql, params = _base_cte(periodo, fecha_carga, _filtros_calculo(periodo))
     params += [periodo, fecha_carga, GESTOR_PHOENIX, periodo, fecha_carga]
     rows = run_query(
@@ -583,23 +593,27 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
     """,
         tuple(params),
     )
-    filas = [
-        {
-            "ejecutivo": row.get("Ejecutivo") or DEFAULT_EXECUTIVE,
-            "rut": str(int(row["RUT"])) if row.get("RUT") is not None else "",
-            "nombre": _clean_text(row.get("NOMBRE")),
-            "operacion": _clean_text(row.get("OPER")),
-            "producto": row.get("Producto"),
-            "fase": row.get("Fase"),
-            "saldo_ini": float(row.get("SALDO_INI") or 0),
-            "saldo_cont_banco": float(row.get("Saldo_Cont_Banco") or 0),
-            "saldo_cont": float(row.get("Saldo_Cont") or 0),
-            "fecha_pago": _clean_text(row.get("fecha_pago")) or None,
-            "primera_gestion": _clean_text(row.get("primera_gestion")) or None,
-            "meta_pct": metas.get(row.get("Producto"), {}).get("fases", {}).get(row.get("Fase")),
-        }
-        for row in rows
-    ]
+    filas = []
+    for row in rows:
+        motivo = excluidas.get(itau_factura_ajustes.clave(row.get("RUT"), row.get("OPER")))
+        filas.append(
+            {
+                "ejecutivo": row.get("Ejecutivo") or DEFAULT_EXECUTIVE,
+                "rut": str(int(row["RUT"])) if row.get("RUT") is not None else "",
+                "nombre": _clean_text(row.get("NOMBRE")),
+                "operacion": _clean_text(row.get("OPER")),
+                "producto": row.get("Producto"),
+                "fase": row.get("Fase"),
+                "saldo_ini": float(row.get("SALDO_INI") or 0),
+                "saldo_cont_banco": float(row.get("Saldo_Cont_Banco") or 0),
+                "saldo_cont": 0.0 if motivo else float(row.get("Saldo_Cont") or 0),
+                "fecha_pago": _clean_text(row.get("fecha_pago")) or None,
+                "primera_gestion": _clean_text(row.get("primera_gestion")) or None,
+                "meta_pct": metas.get(row.get("Producto"), {}).get("fases", {}).get(row.get("Fase")),
+                # Contenido que no cuenta por la factura del banco (honorario 0 o no facturado, sin apelacion).
+                "ajuste_factura": motivo,
+            }
+        )
     filas.sort(key=lambda f: (f["ejecutivo"] == DEFAULT_EXECUTIVE, f["ejecutivo"], f["rut"], f["operacion"]))
     return filas
 
@@ -619,6 +633,28 @@ def negocios_sql(periodo: str) -> str:
     if periodo >= NEGOCIOS_CON_CONTENIDO_DESDE:
         sql += " AND SALDO_CONT > 0"
     return sql
+
+
+def negocios_where(periodo: str, ajuste: dict | None) -> str:
+    """Condicion SQL de los negocios. Con factura del mes se trae todo el universo y negocios_filtrar deja los
+    negocios de la contencion mas las RENE de la factura (asi no se arma una lista larga de operaciones en el SQL)."""
+    return "1 = 1" if ajuste else negocios_sql(periodo)
+
+
+def negocios_filtrar(rows: list[dict], periodo: str, ajuste: dict | None) -> list[dict]:
+    """Con factura del mes: negocio = la regla de negocios_sql (RENE_MES de la contencion) o renegociada segun la
+    factura (FLAG_RENE_MES). Cada fila queda con ORIGEN (Contencion / Factura). Requiere RENE_MES en las filas."""
+    if not ajuste:
+        return rows
+    rene = ajuste["rene"]
+    out = []
+    for row in rows:
+        contencion = int(row.get("RENE_MES") or 0) == 1 and (
+            periodo < NEGOCIOS_CON_CONTENIDO_DESDE or float(row.get("SALDO_CONT") or 0) > 0
+        )
+        if contencion or itau_factura_ajustes.clave(row.get("RUT"), row.get("OPER")) in rene:
+            out.append({**row, "ORIGEN": "Contención" if contencion else "Factura"})
+    return out
 
 
 def negocios_result(rows: list[dict]) -> dict:
@@ -650,6 +686,8 @@ def negocios_result(rows: list[dict]) -> dict:
                 "fase": row.get("Fase"),
                 "saldo_ini": saldo_ini,
                 "saldo_cont": saldo_cont,
+                # Con factura del mes: si el negocio viene de la contencion o solo de la factura.
+                "origen": row.get("ORIGEN"),
             }
         )
 
@@ -672,6 +710,8 @@ def get_negocios(filters: dict) -> dict:
 
     # Negocios de Vencida = todo el canal Terreno Prejudicial (sin filtro de casos medibles ni de fase).
     # El ejecutivo sale del carterizado; lo que no cruza queda en PHOENIX.
+    # Con factura del mes se suman las RENE de la factura (services/itau_factura_ajustes.py).
+    ajuste = itau_factura_ajustes.ajustes(periodo)
     cte_sql = BASE_CTE.replace("/*MEDIBLES*/", f"AND UPPER(LTRIM(RTRIM(b.CANAL))) IN ({_in_list(CANALES_NEGOCIOS)})")
     params: list = [periodo, fecha_carga, GESTOR_PHOENIX]
     filter_sql = ""
@@ -681,11 +721,17 @@ def get_negocios(filters: dict) -> dict:
     rows = run_query(
         cte_sql
         + f"""
-    SELECT Ejecutivo, RUT, NOMBRE, OPER, Producto, Fase, SALDO_INI, SALDO_CONT
+    SELECT Ejecutivo, RUT, NOMBRE, OPER, Producto, Fase, SALDO_INI, SALDO_CONT, RENE_MES
     FROM base
-    WHERE {negocios_sql(periodo)}
+    WHERE {negocios_where(periodo, ajuste)}
     {filter_sql}
     """,
         tuple(params),
     )
-    return {"fecha_carga": fecha_carga, "periodo": periodo, **negocios_result(rows)}
+    rows = negocios_filtrar(rows, periodo, ajuste)
+    return {
+        "fecha_carga": fecha_carga,
+        "periodo": periodo,
+        "ajuste_factura": ajuste["resumen"] if ajuste else None,
+        **negocios_result(rows),
+    }

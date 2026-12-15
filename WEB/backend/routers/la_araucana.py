@@ -94,7 +94,6 @@ def detalle(
     tipo_cartera: str | None = Query(default=None),
     ejecutivo: str | None = Query(default=None),
     usuario_gestion: str | None = Query(default=None),
-    con_pago: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=100, ge=1, le=500),
 ) -> dict:
@@ -106,7 +105,6 @@ def detalle(
                 "tipo_cartera": tipo_cartera,
                 "ejecutivo": ejecutivo,
                 "usuario_gestion": usuario_gestion,
-                "con_pago": con_pago,
                 "page": page,
                 "page_size": page_size,
             }

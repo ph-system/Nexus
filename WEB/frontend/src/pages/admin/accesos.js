@@ -6,8 +6,6 @@ import { modulePanels } from "../../app/moduleCatalog";
 
 export const GLOBAL = "global";
 export const ADMIN = "admin";
-// Modulos que solo abre el super admin aunque se le asignen a otro usuario.
-export const SOLO_SUPER_ADMIN = ["rrhh"];
 // Paneles que no abren ni el rol admin ni el acceso global: solo el super admin y quien los tenga
 // asignados; solo el super admin los asigna (SOLO_ASIGNADOS en auth/permissions.py).
 export const SOLO_ASIGNADOS = ["carterizados", "metas"];
@@ -57,7 +55,6 @@ export function armarPaneles(modules, esSuperAdmin = false) {
         modulos,
         propio,
         simple: modulos.length === 0 || (modulos.length === 1 && !propio),
-        soloSuperAdmin: SOLO_SUPER_ADMIN.includes(panel.code),
         soloAsignados: SOLO_ASIGNADOS.includes(panel.code),
         bloqueado: SOLO_ASIGNADOS.includes(panel.code) && !esSuperAdmin,
       };
@@ -72,7 +69,6 @@ export function accesoEfectivo(rol, asignados, modules) {
   if (rol === "super_admin") {
     return todos;
   }
-  SOLO_SUPER_ADMIN.forEach((code) => todos.delete(code));
   const reservados = new Set(modules.filter((m) => SOLO_ASIGNADOS.includes(m.code) || SOLO_ASIGNADOS.includes(m.parent_code)).map((m) => m.code));
 
   const acceso = new Set((asignados || []).filter((code) => todos.has(code)));
@@ -90,7 +86,6 @@ export function accesoEfectivo(rol, asignados, modules) {
     acceso.forEach((code) => salida.add(code));
     return salida;
   }
-  SOLO_SUPER_ADMIN.forEach((code) => acceso.delete(code));
   return acceso;
 }
 

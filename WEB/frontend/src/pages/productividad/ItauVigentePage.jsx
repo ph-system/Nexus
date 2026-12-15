@@ -3,6 +3,7 @@ import { useAuth } from "../../auth/AuthContext";
 import { downloadItauVigenteExcel, fetchItauVigenteFilters, fetchItauVigenteGeneral, fetchItauVigenteNegocios } from "../../api";
 import ItauNegociosCard from "../../components/productividad/ItauNegociosCard";
 import { Field, FilterBar, LoadingState, PageHeader, SectionCard, StatusLegend, ViewTabs, aporteLegendItems, cumplimientoClass, cumplimientoLegendItems, exportFileName } from "../../components/productividad/ui";
+import AjusteFacturaAviso from "../../components/productividad/AjusteFacturaAviso";
 
 
 import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
@@ -83,6 +84,7 @@ export default function ItauVigentePage() {
   const dataVersion = useDataVersion();
   const [filters, setFilters] = useState({ fecha_carga: "", ejecutivo: "" });
   const [options, setOptions] = useState({ fechas_carga: [], ejecutivos: [] });
+  const [ajusteFactura, setAjusteFactura] = useState(null);
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(null);
   const [metas, setMetas] = useState([]);
@@ -148,6 +150,7 @@ export default function ItauVigentePage() {
         setMetas(data.metas || []);
         setCastigo(data.castigo || null);
         setGrupal(data.meta_grupal ? data.grupal || null : null);
+        setAjusteFactura(data.ajuste_factura || null);
         setMetadata({
           fecha_carga: data.fecha_carga || filters.fecha_carga,
           periodo: data.periodo || "",
@@ -572,6 +575,7 @@ export default function ItauVigentePage() {
       </FilterBar>
 
       {error && <div className="alert alert-danger">{error}</div>}
+      <AjusteFacturaAviso ajuste={ajusteFactura} />
 
       {renderMetasDrawer()}
 

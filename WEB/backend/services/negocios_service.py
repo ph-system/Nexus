@@ -31,7 +31,10 @@ SIN_TIPO = "SIN TIPO"
 # Valor de la columna tipo de las tablas: cada negocio sube un solo archivo.
 TIPO_CARGA = "negocios"
 
-NEGOCIOS = {"sc-terreno": "SC Terreno", "sc-telefonia": "SC Telefonia", "gm": "GM", "sth": "Santander Hipotecario"}
+NEGOCIOS = {
+    "sc-terreno": "SC Terreno", "sc-piloto": "SC Piloto", "sc-telefonia": "SC Telefonia", "gm": "GM",
+    "sth": "Santander Hipotecario",
+}
 
 # Columnas de la plantilla, en orden. Los encabezados se comparan normalizados (mayusculas, sin
 # acentos ni simbolos) y se aceptan las variantes indicadas.
@@ -252,6 +255,14 @@ def _ejecutivos_conocidos(negocio: str, mes: str) -> list[str]:
             """,
             (f"{mes}-01",),
         )
+    elif negocio == "sc-piloto":
+        # Carterizado SC Piloto del mes (como lo muestra la productividad, en mayusculas); sin mes, todos.
+        sql = """
+            SELECT DISTINCT UPPER(LTRIM(RTRIM(ejecutivo))) AS ejecutivo
+            FROM dbo.tmp_carterizado_SC_MT_TELEFONIA
+            WHERE ISNULL(LTRIM(RTRIM(ejecutivo)), '') <> ''
+        """
+        rows = run_query(sql + " AND mes_carterizado = CAST(? AS date)", (f"{mes}-01",)) or run_query(sql)
     elif negocio == "sth":
         # Carterizados del mes y los integrantes del grupal (sth_ejecutivos_ciclo); sin mes, todos los conocidos.
         sql = """
@@ -301,7 +312,7 @@ def _resolver_ejecutivo(negocio: str, origen: str, conocidos: list[str]) -> tupl
     cruce = _cruzar(origen, conocidos)
     if cruce:
         return cruce, True
-    return (origen.upper() if negocio == "sc-terreno" else origen), False
+    return (origen.upper() if negocio in ("sc-terreno", "sc-piloto") else origen), False
 
 
 def _filas_con_error(filas: list[dict]) -> str:
@@ -514,9 +525,26 @@ def _detalle_mes(negocio: str, mes: str) -> list[dict]:
     )
 
 
+def _hay_carga(negocio: str, mes: str) -> bool:
+    _ensure_tables()
+    return bool(run_query(
+        f"SELECT TOP 1 1 AS hay FROM {CARGAS} WHERE negocio = ? AND periodo = CAST(? AS date)",
+        (negocio, f"{mes}-01"),
+    ))
+
+
+def fuente_sc_piloto(periodo: str | None, ejecutivos_piloto: set[str]) -> tuple[str, set[str] | None]:
+    """(negocio, filtro de ejecutivos) de donde salen los negocios de SC Piloto: su propia carga (sc-piloto)
+    si el mes la tiene; si no, el archivo de SC Terreno filtrado a los ejecutivos del piloto (como antes)."""
+    mes = _mes(periodo)
+    if cache.cached(("negocios", "hay_carga", "sc-piloto", mes), lambda: _hay_carga("sc-piloto", mes)):
+        return "sc-piloto", None
+    return "sc-terreno", ejecutivos_piloto
+
+
 def _de_ejecutivos(rows: list[dict], ejecutivos: set[str] | None) -> list[dict]:
     """Solo las filas de esos ejecutivos (comparados sin acentos ni mayusculas); None = todas.
-    SC Piloto usa el archivo de SC Terreno filtrado a sus ejecutivos."""
+    SC Piloto sin carga propia usa el archivo de SC Terreno filtrado a sus ejecutivos (fuente_sc_piloto)."""
     if ejecutivos is None:
         return rows
     claves = {_norm(e) for e in ejecutivos}

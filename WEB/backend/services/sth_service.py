@@ -33,21 +33,20 @@ PRODUCT_CONFIG = {
         "empresa": "PHOENIX TC",
         "ciclos": [0, 99],
     },
-    # Desde diciembre 2026: carteras digitales, todos los ciclos en un tramo y sin meta (solo se informa la
-    # contencion). producto_cliente None = todas las operaciones de la empresa.
+    # Desde diciembre 2026: carteras digitales, por ciclo con su meta (metas entregadas el 2026-12-14).
+    # producto_cliente None = todas las operaciones de la empresa. Un producto con "sin_meta": True solo informa
+    # la contencion (sin meta ni cumplimiento) y no entra al total general.
     "hipotecario_digital": {
         "nombre_meta": "Hipoteca Digital",
         "producto_cliente": None,
         "empresa": "PHOENIX DIGITAL HIPOTECARIO",
-        "ciclos": [99],
-        "sin_meta": True,
+        "ciclos": [4, 5, 6, 7],
     },
     "consumo_digital": {
         "nombre_meta": "Consumo Digital",
         "producto_cliente": None,
         "empresa": "PHOENIX DIGITAL",
-        "ciclos": [99],
-        "sin_meta": True,
+        "ciclos": [3, 4, 5, 6],
     },
     # Desde octubre 2026: la cartera 'Grupal' de todos los productos se mide junta.
     "multiproducto": {
@@ -97,10 +96,9 @@ CUMPLIMIENTO_FIJO = {
 }
 
 
-# Desde diciembre 2026: carteras digitales (sin meta) y Pyme en un solo tramo, ciclos 0 a 3.
+# Desde diciembre 2026: carteras digitales y Pyme por ciclo (Pyme 0 a 3), cada ciclo con su meta.
 REGLAS_DIGITAL_DESDE = "2026-12-01"
-PYME_CICLOS_MULTICICLO = (0, 3)
-DIGITAL_CICLOS = (0, 99)
+PYME_CICLOS_DESDE_DIGITAL = [0, 1, 2, 3]
 
 
 def _reglas_multiproducto(periodo: str) -> bool:
@@ -122,14 +120,17 @@ def _sin_meta(product_key: str) -> bool:
     return bool(PRODUCT_CONFIG[product_key].get("sin_meta"))
 
 
+def ciclos_del_periodo(product_key: str, periodo: str) -> list[int]:
+    """Ciclos que se miden por separado (un tramo 'Ciclo N' cada uno) en el periodo."""
+    if product_key == "pyme" and _reglas_digital(periodo):
+        return PYME_CICLOS_DESDE_DIGITAL
+    return PRODUCT_CONFIG[product_key]["ciclos"]
+
+
 def _multiciclo(product_key: str, periodo: str) -> tuple[int, int] | None:
     """(ciclo desde, ciclo hasta) de los productos que se miden en un solo tramo 'Multiciclo' (ciclo 99)."""
     if product_key == "tarjeta" and _reglas_multiproducto(periodo):
         return TARJETA_CICLOS_MULTIPRODUCTO
-    if product_key == "pyme" and _reglas_digital(periodo):
-        return PYME_CICLOS_MULTICICLO
-    if product_key in PRODUCTOS_DIGITALES:
-        return DIGITAL_CICLOS
     return None
 
 
@@ -137,10 +138,15 @@ def _producto_grupal(periodo: str) -> str:
     """Producto cuya fila 'Grupal' se reparte entre integrantes (dbo.sth_ejecutivos_ciclo)."""
     return "multiproducto" if _reglas_multiproducto(periodo) else "tarjeta"
 TRAMO_ORDER = {
+    "Ciclo 0": 0,
     "Ciclo 1": 1,
     "Ciclo 2": 2,
     "Ciclo 3": 3,
-    "Multiciclo": 4,
+    "Ciclo 4": 4,
+    "Ciclo 5": 5,
+    "Ciclo 6": 6,
+    "Ciclo 7": 7,
+    "Multiciclo": 8,
     "Ciclos 1 a 4": 4,
 }
 
@@ -411,8 +417,6 @@ def _tramo_meta(product_key: str, ciclo: int, periodo: str) -> str:
     """Nombre del tramo que se muestra. El cruce con las metas usa el tramo de la tabla."""
     if product_key == "multiproducto":
         return f"Ciclos {MULTIPRODUCTO_CICLOS[0]} a {MULTIPRODUCTO_CICLOS[1]}"
-    if product_key in PRODUCTOS_DIGITALES:
-        return "Todos los ciclos"
     rango = _multiciclo(product_key, periodo)
     if rango:
         return f"Ciclos {rango[0]} a {rango[1]}"
@@ -429,7 +433,7 @@ def _build_detail_for_product(
     productos_con_ciclo: set[str] | None = None,
 ) -> dict:
     config = PRODUCT_CONFIG[product_key]
-    ciclos = config["ciclos"]
+    ciclos = ciclos_del_periodo(product_key, periodo)
     if productos_con_ciclo is None:
         productos_con_ciclo = _products_with_cycle_config(periodo)
 
@@ -492,7 +496,7 @@ def _build_detail_for_product(
         ]
         rows = run_query(sql, tuple(params))
     elif product_key == "tarjeta" or rango_multiciclo:
-        # Un solo tramo 'Multiciclo' (tarjeta desde octubre 2026, pyme y digitales desde diciembre 2026).
+        # Un solo tramo 'Multiciclo' (tarjeta desde octubre 2026, digitales desde diciembre 2026).
         if rango_multiciclo:
             ciclo_sql = "99"
             tramo_sql = "'Multiciclo'"
@@ -568,6 +572,7 @@ def _build_detail_for_product(
             """
             params_exec.extend([periodo, product_key])
 
+        filtro_producto = "" if config["producto_cliente"] is None else "AND b.[fld_Producto cliente] = ?"
         sql = f"""
         WITH base AS (
             SELECT
@@ -584,7 +589,7 @@ def _build_detail_for_product(
                 FROM dbo.tmp_bench_STH t
                 WHERE t.fecha_carga BETWEEN ? AND EOMONTH(?)
             )
-              AND b.[fld_Producto cliente] = ?
+              {filtro_producto}
               AND b.fld_Empresa = ?
               AND CAST(b.fld_Ciclo AS INT) IN ({ciclo_marks})
               {extra_cycle_exec_filter}
@@ -613,7 +618,11 @@ def _build_detail_for_product(
          AND m.activo = 1
         """
 
-        params = [periodo, periodo, periodo, config["producto_cliente"], config["empresa"], *ciclos, *params_exec, periodo, config["nombre_meta"]]
+        params = [
+            periodo, periodo, periodo,
+            *([] if config["producto_cliente"] is None else [config["producto_cliente"]]),
+            config["empresa"], *ciclos, *params_exec, periodo, config["nombre_meta"],
+        ]
         rows = run_query(sql, tuple(params))
 
     detail_rows: list[dict] = []
@@ -1408,7 +1417,7 @@ def _bloque_operacion(row: dict, periodo: str, productos_con_ciclo: set[str], ci
         if ciclo == 0:
             return ("tarjeta", 0)
         return ("tarjeta", 99) if 1 <= ciclo <= 6 else None
-    if ciclo not in PRODUCT_CONFIG[producto]["ciclos"]:
+    if ciclo not in ciclos_del_periodo(producto, periodo):
         return None
     if producto in productos_con_ciclo and not grupal and (row["ejecutivo"].strip().lower(), producto, ciclo) not in ciclos_ejecutivo:
         return None

@@ -12,6 +12,7 @@ from datetime import date, datetime
 from openpyxl import Workbook
 
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, FECHA, GRIS, MONEDA, NARANJO, NEGRITA, PCT, PCT2, TITULO,
     anchos_cumplimiento, celda, guardar, hoja_detalle, ratio, sin_phoenix, tabla_cumplimiento, valor,
 )
@@ -112,7 +113,7 @@ def _hoja_cumplimientos(ws, general: dict, convenios: dict) -> None:
     for cobrador in COBRADORES:
         filas = sorted(
             (r for r in sin_phoenix(general["rows"]) if r["cobrador_vista"].upper() == cobrador.upper()),
-            key=lambda r: r["ejecutivo"],
+            key=lambda r: por_apellido(r["ejecutivo"]),
         )
         if filas:
             fila = tabla_cumplimiento(ws, fila, "COBRADOR", cobrador, filas, _grupos(cobrador, filas)) + 3
@@ -121,7 +122,7 @@ def _hoja_cumplimientos(ws, general: dict, convenios: dict) -> None:
 
 
 def _orden_detalle(fila: dict) -> tuple:
-    return (fila.get("cobrador_vista", ""), fila["ejecutivo"], fila["rut"], fila.get("operacion", ""))
+    return (fila.get("cobrador_vista", ""), por_apellido(fila["ejecutivo"]), fila["rut"], fila.get("operacion", ""))
 
 
 def build_excel(fecha_carga: str | None) -> tuple:
@@ -168,7 +169,7 @@ def build_excel(fecha_carga: str | None) -> tuple:
          ("SALDO CASTIGADO", 16, MONEDA), ("ABONO INICIAL", 15, MONEDA)],
         [
             [f["ejecutivo"], f["rut"], f["nombre"], f["cobrador_vista"], f["saldo_castigado"], f["abono_inicial"]]
-            for f in sin_phoenix(convenios["detalle"])
+            for f in ordenar_por_apellido(sin_phoenix(convenios["detalle"]))
         ],
     )
     return guardar(wb), f"Itau_Castigo_{general['fecha_carga']}.xlsx"

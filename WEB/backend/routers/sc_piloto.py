@@ -9,6 +9,7 @@ from excel_export import xlsx_response
 
 from schemas import ApiEnvelope, FiltersResponse
 from services.negocios_service import get_conteo as get_negocios_conteo
+from services.negocios_service import fuente_sc_piloto
 from services.negocios_service import get_detalle as get_negocios_detalle
 from services.sc_tardia_excel import build_excel
 from services.sc_tardia_service import (
@@ -85,13 +86,19 @@ def productividad_ciclo(
         raise error_500(exc) from exc
 
 
+def _fuente_negocios(periodo: str | None, ejecutivo: str | None) -> tuple:
+    """Argumentos de get_conteo / get_detalle: la carga SC Piloto del mes, o SC Terreno filtrado al piloto."""
+    negocio, ejecutivos = fuente_sc_piloto(periodo, get_ejecutivos_piloto(periodo))
+    return negocio, periodo, ejecutivo, ejecutivos
+
+
 @router.get("/negocios")
 def negocios(
     periodo: str | None = Query(default=None),
     ejecutivo: str | None = Query(default=None),
 ) -> dict:
     try:
-        return get_negocios_conteo("sc-terreno", periodo, ejecutivo, get_ejecutivos_piloto(periodo))
+        return get_negocios_conteo(*_fuente_negocios(periodo, ejecutivo))
     except Exception as exc:
         raise error_500(exc) from exc
 
@@ -102,7 +109,7 @@ def negocios_detalle(
     ejecutivo: str | None = Query(default=None),
 ) -> dict:
     try:
-        return get_negocios_detalle("sc-terreno", periodo, ejecutivo, get_ejecutivos_piloto(periodo))
+        return get_negocios_detalle(*_fuente_negocios(periodo, ejecutivo))
     except Exception as exc:
         raise error_500(exc) from exc
 

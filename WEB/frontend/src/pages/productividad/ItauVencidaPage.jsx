@@ -3,6 +3,7 @@ import { useAuth } from "../../auth/AuthContext";
 import { downloadItauVencidaExcel, fetchItauVencidaFilters, fetchItauVencidaGeneral, fetchItauVencidaNegocios } from "../../api";
 import ItauNegociosCard from "../../components/productividad/ItauNegociosCard";
 import { Field, FilterBar, LoadingState, PageHeader, SectionCard, StatusLegend, ViewTabs, cumplimientoClass, cumplimientoLegendItems, phoenixGrupalAlFinal, exportFileName } from "../../components/productividad/ui";
+import AjusteFacturaAviso from "../../components/productividad/AjusteFacturaAviso";
 
 
 import useDataVersion, { fechaVigente, conCambios, ultimaDelMes } from "../../hooks/useDataVersion";
@@ -48,6 +49,7 @@ export default function ItauVencidaPage() {
   const dataVersion = useDataVersion();
   const [filters, setFilters] = useState({ fecha_carga: "", ejecutivo: "" });
   const [options, setOptions] = useState({ fechas_carga: [], ejecutivos: [] });
+  const [ajusteFactura, setAjusteFactura] = useState(null);
   const [rows, setRows] = useState([]);
   const [total, setTotal] = useState(null);
   const [metas, setMetas] = useState([]);
@@ -115,6 +117,7 @@ export default function ItauVencidaPage() {
         setMetaCobertura(data.meta_cobertura_terreno ?? 0.8);
         setFiltrosMedibles(data.filtros_medibles || []);
         setMediblesConfigurados(data.medibles_configurados !== false);
+        setAjusteFactura(data.ajuste_factura || null);
         setMetadata({ fecha_carga: data.fecha_carga || filters.fecha_carga, periodo: data.periodo || "" });
       } catch (err) {
         if (vigente) setError(err.message);
@@ -446,6 +449,7 @@ export default function ItauVencidaPage() {
       </FilterBar>
 
       {error && <div className="alert alert-danger">{error}</div>}
+      <AjusteFacturaAviso ajuste={ajusteFactura} />
 
       {renderMetasDrawer()}
 
