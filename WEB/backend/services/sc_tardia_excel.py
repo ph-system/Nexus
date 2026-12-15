@@ -17,11 +17,12 @@ import unicodedata
 from openpyxl import Workbook
 
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, MONEDA, NARANJO, PCT, PCT2, TITULO,
     anchos_cumplimiento, celda, columnas_grupos, formula, guardar, hoja_detalle, ratio, sin_phoenix,
     tabla_cumplimiento, valor,
 )
-from services.negocios_service import SIN_EJECUTIVO, get_conteo, get_detalle as get_negocios_detalle
+from services.negocios_service import SIN_EJECUTIVO, fuente_sc_piloto, get_conteo, get_detalle as get_negocios_detalle
 from services.sc_tardia_service import (
     ALTAS_CUANTIAS_BLOCK, CASTIGO_TOTAL_BLOCK, MORA_TARDIA_BLOCKS, _executive_key, _period_date, _period_version, con_tope,
     get_ciclos_mes, get_cycle_view, get_ejecutivos_piloto, get_metas, get_operaciones_excel, get_zonas_ejecutivos,
@@ -291,7 +292,7 @@ def _hoja_zona(wb: Workbook, zona: str, nombre: str, ejecutivos: list[dict], neg
     ws.cell(row=1, column=2, value=titulo).font = TITULO
 
     filas = []
-    for ej in sorted(ejecutivos, key=lambda e: e["ejecutivo"]):
+    for ej in ordenar_por_apellido(ejecutivos):
         detalle = ej["detalle"]
         mora = any(b in detalle for b in MORA_TARDIA_BLOCKS)
         # La ponderacion mora tardia / castigo solo aplica a quien tiene los dos (y no es altas cuantias).
@@ -312,7 +313,7 @@ def _hoja_zona(wb: Workbook, zona: str, nombre: str, ejecutivos: list[dict], neg
     celdas: dict[str, dict] = {}
     totales: dict[str, str] = {}
     for bloque in BLOQUES:
-        filas_bloque = [ej["detalle"][bloque] for ej in sorted(ejecutivos, key=lambda e: e["ejecutivo"]) if bloque in ej["detalle"]]
+        filas_bloque = [ej["detalle"][bloque] for ej in ordenar_por_apellido(ejecutivos) if bloque in ej["detalle"]]
         if not filas_bloque:
             continue
         grupos, (grupo_final, sub_final) = (
@@ -338,7 +339,7 @@ def _hoja_zona(wb: Workbook, zona: str, nombre: str, ejecutivos: list[dict], neg
         tabla_cumplimiento(ws, top, "BLOQUE", TITULO_BLOQUE[bloque], filas_bloque, grupos)
 
     if negocios:
-        tabla_cumplimiento(ws, fila, "NEGOCIOS", nombre, sorted(negocios, key=lambda n: n["ejecutivo"]), [
+        tabla_cumplimiento(ws, fila, "NEGOCIOS", nombre, ordenar_por_apellido(negocios), [
             ("NEGOCIOS", [
                 *(valor(p["nombre"].upper(), p["codigo"], ENTERO) for p in productos),
                 valor("TOTAL", "total", ENTERO),
@@ -391,11 +392,14 @@ def build_excel(periodo: str | None, fuente: str = "terreno") -> tuple:
     zona_de.update({_executive_key(op["ejecutivo"]): op["zona"] or SIN_ZONA for op in operaciones})
     zona_de.update({clave: ej["zona"] for clave, ej in ejecutivos.items()})
 
-    # Piloto: negocios del archivo de SC Terreno solo de los ejecutivos de su carterizado, todos en la hoja PILOTO.
+    # Piloto: negocios de su carga (o de SC Terreno filtrado a su carterizado), todos en la hoja PILOTO.
     solo_ejecutivos = get_ejecutivos_piloto(periodo) if fuente == "piloto" else None
+    negocio = NEGOCIO
     if solo_ejecutivos is not None:
         zona_de = {_executive_key(e): PILOTO for e in solo_ejecutivos}
-    conteo = get_conteo(NEGOCIO, periodo, ejecutivos=solo_ejecutivos) if config["negocios"] else {"filas": [], "productos": []}
+        # SC Piloto: su propia carga de negocios si el mes la tiene; si no, SC Terreno filtrado a sus ejecutivos.
+        negocio, solo_ejecutivos = fuente_sc_piloto(periodo, solo_ejecutivos)
+    conteo = get_conteo(negocio, periodo, ejecutivos=solo_ejecutivos) if config["negocios"] else {"filas": [], "productos": []}
     negocios_por_zona: dict[str, list[dict]] = {}
     for f in _sin_ejecutivo(conteo["filas"]):
         zona = zona_de.get(_executive_key(f["ejecutivo"]), SIN_ZONA)
@@ -426,7 +430,7 @@ def build_excel(periodo: str | None, fuente: str = "terreno") -> tuple:
             continue
         detalle.append((ej, bloque, op))
     detalle.sort(key=lambda d: (
-        orden_zona[d[0]["zona"]], d[0]["ejecutivo"], orden_bloque[d[1]], d[2]["ciclo"], -d[2]["deuda"],
+        orden_zona[d[0]["zona"]], por_apellido(d[0]["ejecutivo"]), orden_bloque[d[1]], d[2]["ciclo"], -d[2]["deuda"],
         d[2]["operacion"],
     ))
     hoja_detalle(
@@ -445,11 +449,11 @@ def build_excel(periodo: str | None, fuente: str = "terreno") -> tuple:
             (
                 (zona, f) for zona, f in (
                     (zona_de.get(_executive_key(f["ejecutivo"]), SIN_ZONA), f)
-                    for f in _sin_ejecutivo(get_negocios_detalle(NEGOCIO, periodo, ejecutivos=solo_ejecutivos)["filas"])
+                    for f in _sin_ejecutivo(get_negocios_detalle(negocio, periodo, ejecutivos=solo_ejecutivos)["filas"])
                 )
                 if zona in orden_zona
             ),
-            key=lambda x: (orden_zona[x[0]], x[1]["ejecutivo"], x[1]["producto_nombre"], x[1]["operacion"]),
+            key=lambda x: (orden_zona[x[0]], por_apellido(x[1]["ejecutivo"]), x[1]["producto_nombre"], x[1]["operacion"]),
         )
         # Ciclo (C1..C8) o tramo de castigo (F1..F4) de cada negocio: el de la foto consultada; si la operacion
         # no esta en ella, el de su ultima foto del mes.

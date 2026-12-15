@@ -17,6 +17,12 @@ const NEGOCIOS = [
     description: "Se cuentan en la productividad SC Tardía. Tipos de negocio: reconducción, refinanciamiento, dación.",
   },
   {
+    negocio: "sc-piloto",
+    title: "SC Piloto",
+    description:
+      "Se cuentan en la productividad SC Piloto. Tipos de negocio: reconducción, refinanciamiento, dación. Si un mes no tiene esta carga, SC Piloto toma los negocios de SC Terreno de sus ejecutivos.",
+  },
+  {
     negocio: "sc-telefonia",
     title: "SC Telefonía",
     description: "Se cuentan en la productividad SC Temprana. Tipos de negocio: reconducción, refinanciamiento, novación, dación.",

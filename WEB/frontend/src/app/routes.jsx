@@ -23,7 +23,6 @@ const LaAraucanaPage = lazy(() => import("../pages/productividad/LaAraucanaPage"
 const MetasPage = lazy(() => import("../pages/metas/MetasPage"));
 const NegociosAdministrativasPage = lazy(() => import("../pages/administrativas/NegociosAdministrativasPage"));
 const ProcuradoresPage = lazy(() => import("../pages/productividad/ProcuradoresPage"));
-const RrhhPage = lazy(() => import("../pages/rrhh/RrhhPage"));
 const ScPilotoPage = lazy(() => import("../pages/productividad/ScPilotoPage"));
 const ScTardiaPage = lazy(() => import("../pages/productividad/ScTardiaPage"));
 const ScTempranaPage = lazy(() => import("../pages/productividad/ScTempranaPage"));
@@ -55,7 +54,6 @@ export const modulePages = {
   "/estrategia-asignacion/itau-castigo": <EstrategiaItauCastigoPage />,
   "/simuladores/renegociacion-itau": <SimuladorRenegociacionPage />,
   "/simuladores-veritus/convenios": <SimuladorVeritusPage />,
-  "/rrhh/cumplimientos": <RrhhPage />,
   "/facturas/sc-telefonia": <FacturaNegocioPage negocio="sc-telefonia" />,
   "/apelaciones/itau-vv": <ApelacionNegocioPage negocio="itau-vv" />,
   "/carterizados/carga": <CarterizadosPage />,

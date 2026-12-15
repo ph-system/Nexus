@@ -21,7 +21,6 @@ from services.la_araucana_service import (
     _atribucion_sql,
     _columns,
     _contacto_gestion_order_expr,
-    _deuda_cte,
     _ejecutivas,
     _parse_period,
     _pick_optional,
@@ -150,7 +149,6 @@ def _fetch(periodo: str) -> dict:
     mes_proceso = _to_mes_proceso(periodo)
     _period_month, _period_day, month_start, month_end, _file_tokens = _parse_period(mes_proceso)
     base_sql, base_params, period_month = _atribucion_sql(c, periodo)
-    deuda_sql, deuda_params = _deuda_cte(periodo)
     # Orden de la hoja Gestiones: dentro de cada RUT, primero la gestion que gana segun la regla,
     # asi un BUSCARV por RUT devuelve la gestion ganadora.
     posterior = "(p.rut IS NOT NULL AND t.fecha_gestion > p.fecha_pago)"
@@ -209,14 +207,9 @@ def _fetch(periodo: str) -> dict:
         t.fecha_gestion,
         t.hora_gestion,
         t.id_gestion;
-
-    WITH {deuda_sql.lstrip()}
-    SELECT d.folio, d.rut, d.tipo_cartera, d.deuda, COALESCE(d.ejecutivo, 'SIN GESTION') AS ejecutivo, d.criterio, d.usuario_mejor_gestion
-    FROM deuda_folio d
-    ORDER BY d.tipo_cartera, d.ejecutivo, d.folio;
     """
-    params = tuple(base_params + [month_start, month_end] + deuda_params)
-    pagos, gestiones, deuda = run_query_sets(sql, params)[-3:]
+    params = tuple(base_params + [month_start, month_end])
+    pagos, gestiones = run_query_sets(sql, params)[-2:]
 
     rank_cols = _columns(RESPUESTA_RANK_TABLE)
     rank_resp = _pick_optional(rank_cols, ["Respuesta", "respuesta", "RESPUESTA", "RespuestaGestion", "respuesta_gestion"])
@@ -235,7 +228,6 @@ def _fetch(periodo: str) -> dict:
         "gestiones_columns": _table_columns(GESTION_TABLE),
         "rut_gest": c["rut_gest"],
         "usuario_gest": c["usuario_gest"],
-        "deuda": deuda,
         "ranking": ranking,
     }
 
@@ -245,7 +237,6 @@ def _sheet_explicacion(wb, data: dict) -> None:
     ws.column_dimensions["A"].width = 34
     ws.column_dimensions["B"].width = 120
     n_pagos = len(data["pagos"]) + 1
-    n_deuda = len(data["deuda"]) + 1
     rec = _pagos_col("recupero")
     crit = _pagos_col("criterio")
 
@@ -261,7 +252,7 @@ def _sheet_explicacion(wb, data: dict) -> None:
     line("Gestiones", f"{GESTION_TABLE}, cartera CRM {CARTERA_CRM}: usuario, contacto, respuesta, fecha y hora.")
     line("Ranking de respuestas", f"{RESPUESTA_RANK_TABLE}: 1 es la mejor respuesta. Ver hoja 'Ranking'.")
     line("Ejecutivas", f"{EJECUTIVOS_TABLE}, cartera {CARTERA_CRM}, vigentes en el mes. Ver hoja 'Ejecutivas'.")
-    line("Deuda y tipo de cartera", f"{ASIGNACION_TABLE} del mismo mes de proceso.")
+    line("Tipo de cartera", f"{ASIGNACION_TABLE} del mismo mes de proceso.")
     line()
     line("Reglas", "")
     line("1. Pagos que cuentan", "Pagos del mes de proceso con tipo de pago: " + ", ".join(TIPOS_PAGO_VALIDOS) + ". Cada pago es una fila de la hoja 'Pagos'.")
@@ -278,16 +269,11 @@ def _sheet_explicacion(wb, data: dict) -> None:
     line("6. Sin ninguna gestion en el mes", "El pago queda como 'SIN GESTION' y no entra al resumen.")
     line("7. Nombre de la ejecutiva", f"El usuario de la gestion ganadora se busca en {EJECUTIVOS_TABLE}. Si no esta, el pago se agrupa en PHOENIX.")
     line("8. Tipo de cartera", "Es el de la asignacion del folio (Vigente, Castigo, +365). Si el folio no esta en la asignacion, el del archivo de pagos.")
-    line(
-        "9. Deuda",
-        "Cada folio asignado va a la ejecutiva que se llevo su pago mas reciente. Si el folio no tiene pago, va a la mejor gestion "
-        "del RUT en el mes (ranking, contacto y la mas reciente). Sin gestion en el mes, la deuda no entra al resumen. Ver hoja 'Deuda'.",
-    )
-    line("10. Cumplimiento por cartera", "Recupero de la ejecutiva en la cartera dividido por el recupero total de esa cartera.")
-    line("11. Aporte final", "Recupero de la ejecutiva en las tres carteras dividido por el recupero total de las tres carteras.")
+    line("9. Cumplimiento por cartera", "Recupero de la ejecutiva en la cartera dividido por el recupero total de esa cartera.")
+    line("10. Aporte final", "Recupero de la ejecutiva en las tres carteras dividido por el recupero total de las tres carteras.")
     line()
     line("Como leer las hojas", "")
-    line("Resumen", "Lo mismo que muestra la pagina, calculado con formulas sobre las hojas 'Pagos' y 'Deuda'.")
+    line("Resumen", "Lo mismo que muestra la pagina, calculado con formulas sobre la hoja 'Pagos'.")
     line("Tabla dinamica", "Tabla dinamica sobre la hoja 'Pagos': recupero por ejecutiva y tipo de cartera, con filtro por criterio. Se puede reordenar.")
     line("Pagos", "Un pago por fila, con la ejecutiva asignada, el criterio usado y la gestion que lo gano.")
     line(
@@ -302,7 +288,6 @@ def _sheet_explicacion(wb, data: dict) -> None:
         "con el usuario asignado. Solo puede dar NO cuando un mismo RUT tiene pagos en fechas distintas que ganan gestiones distintas: "
         "la hoja queda ordenada segun la primera fecha de pago del RUT.",
     )
-    line("Deuda", "Un folio asignado por fila, con la ejecutiva a la que se le cuenta la deuda y por que.")
     line()
     line("Cuadre", "")
     ws.append([_cell(ws, "Pagos validos"), _cell(ws, f"=COUNTA(Pagos!$A$2:$A${n_pagos})", fmt=MONEY)])
@@ -316,11 +301,6 @@ def _sheet_explicacion(wb, data: dict) -> None:
         _cell(ws, "Recupero en el resumen", BOLD),
         _cell(ws, f'=SUM(Pagos!${rec}$2:${rec}${n_pagos})-SUMIF(Pagos!${crit}$2:${crit}${n_pagos},"SIN GESTION",Pagos!${rec}$2:${rec}${n_pagos})', BOLD, MONEY),
     ])
-    ws.append([_cell(ws, "Deuda asignada total"), _cell(ws, f"=SUM(Deuda!$D$2:$D${n_deuda})", fmt=MONEY)])
-    ws.append([
-        _cell(ws, "Deuda en el resumen", BOLD),
-        _cell(ws, f'=SUM(Deuda!$D$2:$D${n_deuda})-SUMIF(Deuda!$E$2:$E${n_deuda},"SIN GESTION",Deuda!$D$2:$D${n_deuda})', BOLD, MONEY),
-    ])
     ws.append([
         _cell(ws, "Pagos donde BUSCARV no coincide"),
         _cell(ws, f'=COUNTIF(Pagos!${get_column_letter(len(PAGOS_COLUMNS) + 2)}$2:${get_column_letter(len(PAGOS_COLUMNS) + 2)}${n_pagos},"NO")', fmt=MONEY),
@@ -330,12 +310,11 @@ def _sheet_explicacion(wb, data: dict) -> None:
 def _sheet_resumen(wb, data: dict) -> None:
     ws = wb.create_sheet("Resumen")
     n_pagos = len(data["pagos"]) + 1
-    n_deuda = len(data["deuda"]) + 1
     p_cartera, p_ejecutivo, p_recupero = _pagos_col("tipo_cartera"), _pagos_col("ejecutivo"), _pagos_col("recupero")
-    nombres = sorted({r["ejecutivo"] for r in data["pagos"] + data["deuda"]} - {"SIN GESTION", "PHOENIX"})
+    nombres = sorted({r["ejecutivo"] for r in data["pagos"]} - {"SIN GESTION", "PHOENIX"})
     nombres.append("PHOENIX")
     ws.column_dimensions["A"].width = 26
-    for idx in range(2, 2 + len(CARTERAS) * 3 + 2):
+    for idx in range(2, 2 + len(CARTERAS) * 2 + 2):
         ws.column_dimensions[get_column_letter(idx)].width = 17
     ws.freeze_panes = "B4"
 
@@ -344,8 +323,8 @@ def _sheet_resumen(wb, data: dict) -> None:
     fila_carteras = [_cell(ws, "", HEADER_FONT, fill=HEADER_FILL)]
     fila_titulos = [_cell(ws, "Ejecutivo", HEADER_FONT, fill=HEADER_FILL)]
     for cartera in CARTERAS:
-        fila_carteras += [_cell(ws, cartera, HEADER_FONT, fill=HEADER_FILL), _cell(ws, "", HEADER_FONT, fill=HEADER_FILL), _cell(ws, "", HEADER_FONT, fill=HEADER_FILL)]
-        fila_titulos += [_cell(ws, label, HEADER_FONT, fill=HEADER_FILL) for label in ("Deuda", "Recupero", "Cumplimiento")]
+        fila_carteras += [_cell(ws, cartera, HEADER_FONT, fill=HEADER_FILL), _cell(ws, "", HEADER_FONT, fill=HEADER_FILL)]
+        fila_titulos += [_cell(ws, label, HEADER_FONT, fill=HEADER_FILL) for label in ("Recupero", "Cumplimiento")]
     fila_carteras += [_cell(ws, "", HEADER_FONT, fill=HEADER_FILL), _cell(ws, "", HEADER_FONT, fill=HEADER_FILL)]
     fila_titulos += [_cell(ws, "Recupero total", HEADER_FONT, fill=HEADER_FILL), _cell(ws, "Aporte final", HEADER_FONT, fill=HEADER_FILL)]
     ws.append(fila_carteras)
@@ -353,19 +332,18 @@ def _sheet_resumen(wb, data: dict) -> None:
 
     first = 4
     total_row = first + len(nombres)
-    col_total = get_column_letter(2 + len(CARTERAS) * 3)
+    col_total = get_column_letter(2 + len(CARTERAS) * 2)
     for offset, nombre in enumerate(nombres):
         r = first + offset
         row = [_cell(ws, nombre)]
         recuperos = []
         for idx, _cartera in enumerate(CARTERAS):
-            col_deuda = get_column_letter(2 + idx * 3)
-            col_rec = get_column_letter(3 + idx * 3)
+            # La fila 2 lleva el nombre de la cartera sobre la columna de recupero.
+            col_rec = get_column_letter(2 + idx * 2)
             recuperos.append(f"{col_rec}{r}")
-            row.append(_cell(ws, f"=SUMPRODUCT((Deuda!$C$2:$C${n_deuda}={col_deuda}$2)*(Deuda!$E$2:$E${n_deuda}=$A{r})*Deuda!$D$2:$D${n_deuda})", fmt=MONEY))
             row.append(_cell(
                 ws,
-                f"=SUMPRODUCT((Pagos!${p_cartera}$2:${p_cartera}${n_pagos}={col_deuda}$2)*(Pagos!${p_ejecutivo}$2:${p_ejecutivo}${n_pagos}=$A{r})*Pagos!${p_recupero}$2:${p_recupero}${n_pagos})",
+                f"=SUMPRODUCT((Pagos!${p_cartera}$2:${p_cartera}${n_pagos}={col_rec}$2)*(Pagos!${p_ejecutivo}$2:${p_ejecutivo}${n_pagos}=$A{r})*Pagos!${p_recupero}$2:${p_recupero}${n_pagos})",
                 fmt=MONEY,
             ))
             row.append(_cell(ws, f"=IF({col_rec}${total_row}=0,0,{col_rec}{r}/{col_rec}${total_row})", fmt=PCT))
@@ -374,13 +352,13 @@ def _sheet_resumen(wb, data: dict) -> None:
         ws.append(row)
 
     total = [_cell(ws, "Total general", BOLD, fill=TOTAL_FILL)]
-    for idx in range(len(CARTERAS) * 3 + 2):
+    for idx in range(len(CARTERAS) * 2 + 2):
         col = get_column_letter(2 + idx)
-        es_pct = (idx < len(CARTERAS) * 3 and idx % 3 == 2) or idx == len(CARTERAS) * 3 + 1
+        es_pct = (idx < len(CARTERAS) * 2 and idx % 2 == 1) or idx == len(CARTERAS) * 2 + 1
         total.append(_cell(ws, f"=SUM({col}{first}:{col}{total_row - 1})", BOLD, PCT if es_pct else MONEY, TOTAL_FILL))
     ws.append(total)
     ws.append([])
-    ws.append([_cell(ws, "Los pagos y folios marcados 'SIN GESTION' no entran a este resumen. El cuadre esta en la hoja 'Como se calcula'.")])
+    ws.append([_cell(ws, "Los pagos marcados 'SIN GESTION' no entran a este resumen. El cuadre esta en la hoja 'Como se calcula'.")])
 
 
 def _sheet_tabla_dinamica(wb, data: dict, headers: list[str]) -> None:
@@ -469,20 +447,6 @@ def build_auditoria_workbook(periodo: str) -> tuple[str, Workbook]:
     _sheet_tabla_dinamica(wb, data, headers)
     _data_sheet(wb, "Pagos", PAGOS_COLUMNS, data["pagos"], extra)
     _sheet_gestiones(wb, gest_cols, data["gestiones"])
-    _data_sheet(
-        wb,
-        "Deuda",
-        [
-            ("folio", "Folio", 16, None),
-            ("rut", "RUT", 12, None),
-            ("tipo_cartera", "Tipo cartera", 13, None),
-            ("deuda", "Deuda total", 15, MONEY),
-            ("ejecutivo", "Ejecutiva asignada", 22, None),
-            ("criterio", "Criterio", 24, None),
-            ("usuario_mejor_gestion", "Usuario mejor gestion del mes", 28, None),
-        ],
-        data["deuda"],
-    )
     _data_sheet(wb, "Ranking", [("ranking", "Ranking", 10, None), ("respuesta", "Respuesta", 42, None)], data["ranking"])
     _data_sheet(
         wb,

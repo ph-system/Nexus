@@ -13,6 +13,7 @@ from __future__ import annotations
 from openpyxl import Workbook
 
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, FECHA, MONEDA, NARANJO, PCT, PCT2, TITULO,
     anchos_cumplimiento, celda, col, columnas_grupos, formula, guardar, hoja_detalle, ratio, sin_phoenix,
     tabla_cumplimiento, valor,
@@ -106,7 +107,7 @@ def _hoja_cumplimientos(ws, general: dict, negocios: dict) -> None:
 
     # Cantidad de negocios (renegociaciones) de cada ejecutivo: la misma consulta de la hoja NEGOCIOS.
     conteo = {r["ejecutivo"]: r["negocios"] for r in negocios["rows"]}
-    rows = [{**r, "negocios": conteo.get(r["ejecutivo"], 0)} for r in sin_phoenix(general["rows"])]
+    rows = ordenar_por_apellido({**r, "negocios": conteo.get(r["ejecutivo"], 0)} for r in sin_phoenix(general["rows"]))
     n = len(rows)
     grupal = bool(general.get("meta_grupal"))
     castigo = general.get("castigo")
@@ -186,6 +187,8 @@ def build_excel(fecha_carga: str | None) -> tuple:
 
     wb = Workbook()
     negocios = get_negocios(filtros)
+    # Con factura del banco del mes: contenido que no cuenta y RENE sumadas desde la factura.
+    ajuste = general.get("ajuste_factura")
     _hoja_cumplimientos(wb.active, general, negocios)
 
     hoja_detalle(
@@ -193,11 +196,12 @@ def build_excel(fecha_carga: str | None) -> tuple:
         [("EJECUTIVO", 28, None), ("RUT", 12, None), ("NOMBRE", 36, None), ("OPERACIÓN", 26, None),
          ("PRODUCTO", 14, None), ("FASE", 7, None), ("CANAL", 34, None), ("MARCA", 22, None),
          ("SALDO INICIAL", 16, MONEDA), ("SALDO CONTENIDO", 16, MONEDA), ("FECHA PAGO", 12, FECHA),
-         ("META FASE", 11, PCT)],
+         ("META FASE", 11, PCT)] + ([("AJUSTE FACTURA", 26, None)] if ajuste else []),
         [
             [f["ejecutivo"], f["rut"], f["nombre"], f["operacion"], f["producto"], f["fase"], f["canal"], f["marca"],
              f["saldo_ini"], f["saldo_cont"], _fecha(f["fecha_pago"]), f["meta_pct"]]
-            for f in sin_phoenix(get_contencion_detalle(filtros))
+            + ([f["ajuste_factura"]] if ajuste else [])
+            for f in ordenar_por_apellido(sin_phoenix(get_contencion_detalle(filtros)))
         ],
     )
     if general.get("castigo"):
@@ -207,7 +211,7 @@ def build_excel(fecha_carga: str | None) -> tuple:
              ("RECUPERO", 15, MONEDA), ("FECHA RECUPERO", 15, FECHA)],
             [
                 [f["ejecutivo"], f["rut"], f["nombre"], f["deuda"], f["recupero"], _fecha(f["fecha_recupero"])]
-                for f in sin_phoenix(get_recupero_castigo_detalle(filtros)["filas"])
+                for f in ordenar_por_apellido(sin_phoenix(get_recupero_castigo_detalle(filtros)["filas"]))
             ],
         )
     if general.get("efectivo_recuperado"):
@@ -217,17 +221,19 @@ def build_excel(fecha_carga: str | None) -> tuple:
              ("CUOTAS", 9, None), ("EFECTIVO", 15, MONEDA)],
             [
                 [f["ejecutivo"], f["operacion"], f["rut"], f["nombre"], f["cuotas"], f["efectivo"]]
-                for f in sin_phoenix(get_efectivo_detalle(filtros))
+                for f in ordenar_por_apellido(sin_phoenix(get_efectivo_detalle(filtros)))
             ],
         )
     hoja_detalle(
         wb, "NEGOCIOS",
         # Los negocios de Itau son las renegociaciones del mes (desde octubre 2026, solo con saldo contenido).
         [("TIPO NEGOCIO", 16, None), ("EJECUTIVO", 28, None), ("RUT", 12, None), ("NOMBRE", 36, None),
-         ("OPERACIÓN", 26, None), ("PRODUCTO", 14, None), ("FASE", 7, None)],
+         ("OPERACIÓN", 26, None), ("PRODUCTO", 14, None), ("FASE", 7, None)]
+        + ([("ORIGEN", 13, None)] if ajuste else []),
         [
             ["RENEGOCIACIÓN", f["ejecutivo"], f["rut"], f["nombre"], f["operacion"], f["producto"], f["fase"]]
-            for f in sin_phoenix(negocios["detalle"])
+            + ([f["origen"]] if ajuste else [])
+            for f in ordenar_por_apellido(sin_phoenix(negocios["detalle"]))
         ],
     )
     return guardar(wb), f"Itau_Vigente_{general['fecha_carga']}.xlsx"

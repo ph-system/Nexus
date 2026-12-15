@@ -187,6 +187,18 @@ def delete_medible(periodo: str, columna: str, valor: str) -> dict:
     return get_medibles(periodo)
 
 
+def clear_medibles(periodo: str) -> dict:
+    """Quita todos los casos medibles del mes, fijos incluidos. El mes vuelve a medirse solo por
+    canal y fases fijos, sin restringir detalle marca, producto ni segmento."""
+    periodo = _periodo(periodo)
+    with get_connection() as cn:
+        cur = cn.cursor()
+        cur.execute(f"DELETE FROM {TABLE} WHERE periodo = ?", (periodo,))
+        cn.commit()
+    cache.clear()
+    return get_medibles(periodo)
+
+
 def _rechazar_fijo(columna: str) -> None:
     if columna in FILTROS_FIJOS:
         raise FiltroInvalido("El canal y las fases medibles son fijos y no se pueden cambiar")

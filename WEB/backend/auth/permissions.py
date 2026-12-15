@@ -8,9 +8,6 @@ ADMIN_ROLES = {"super_admin", "admin"}
 GLOBAL_MODULE = "global"
 ADMIN_MODULE = "admin"
 SUPER_ADMIN_ROLE = "super_admin"
-RRHH_MODULE = "rrhh"
-# Modulos que solo abre el super admin.
-SOLO_SUPER_ADMIN = {RRHH_MODULE}
 CARTERIZADOS_PANEL = "carterizados"
 METAS_PANEL = "metas"
 # Paneles (con sus modulos) que no abren ni el rol admin ni el acceso global: solo el super admin y quien
@@ -40,13 +37,11 @@ def effective_modules(role: str, assigned: list[str], tree: list[dict]) -> set[s
     - Administradores: todo.
     - Acceso global: todo menos el Panel Admin, que se asigna aparte.
     - Un panel asignado abre todos sus modulos (parent_code).
-    - Panel RRHH: solo super admin, aunque se asigne a otro usuario.
     - Paneles SOLO_ASIGNADOS (Carterizados, Metas): ni el rol admin ni el acceso global los abren; solo asignados.
     """
     todos = {m["code"] for m in tree}
     if role == SUPER_ADMIN_ROLE:
         return todos
-    todos -= SOLO_SUPER_ADMIN
     reservados = modulos_solo_asignados(tree)
 
     access = set(assigned) & todos
@@ -58,7 +53,7 @@ def effective_modules(role: str, assigned: list[str], tree: list[dict]) -> set[s
         return (todos - reservados) | access
     if GLOBAL_MODULE in access:
         return (todos - {ADMIN_MODULE} - reservados) | access
-    return access - SOLO_SUPER_ADMIN
+    return access
 
 
 def modulos_solo_asignados(tree: list[dict]) -> set[str]:

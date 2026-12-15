@@ -11,6 +11,7 @@ from __future__ import annotations
 from openpyxl import Workbook
 
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, MONEDA, NARANJO, PCT, PCT2, TITULO,
     anchos_cumplimiento, celda, columnas_grupos, formula, guardar, hoja_detalle, ratio, sin_phoenix,
     tabla_cumplimiento, valor,
@@ -120,7 +121,7 @@ def _detalle_por_bucket(ciclo: list[dict]) -> list[tuple[str, list[dict], dict]]
 
     salida = []
     for bucket in BUCKET_ORDER:
-        del_bucket = sorted((r for r in filas if r["bucket"] == bucket), key=lambda r: r["ejecutivo"])
+        del_bucket = sorted((r for r in filas if r["bucket"] == bucket), key=lambda r: por_apellido(r["ejecutivo"]))
         if not del_bucket:
             continue
         primera = del_bucket[0]
@@ -166,7 +167,7 @@ def build_excel(periodo: str | None) -> tuple:
         fila = principal.setdefault(f["ejecutivo"], {"ejecutivo": f["ejecutivo"]})
         fila.update(f["conteos"])
         fila["neg_total"] = f["total"]
-    filas_principal = [principal[nombre] for nombre in sorted(principal)]
+    filas_principal = [principal[nombre] for nombre in sorted(principal, key=por_apellido)]
 
     wb = Workbook()
     ws = wb.active
@@ -209,7 +210,7 @@ def build_excel(periodo: str | None) -> tuple:
     operaciones = [
         r for r in sin_phoenix(operaciones) if str(r.get("bucket") or "").strip() in BUCKET_ORDER
     ]
-    operaciones.sort(key=lambda r: (r["ejecutivo"], BUCKET_ORDER.index(str(r["bucket"]).strip()), str(r["op"])))
+    operaciones.sort(key=lambda r: (por_apellido(r["ejecutivo"]), BUCKET_ORDER.index(str(r["bucket"]).strip()), str(r["op"])))
     hoja_detalle(
         wb, "PAGOS",
         [("EJECUTIVO", 24, None), ("OPERACIÓN", 18, None), ("RUT", 13, None), ("NOMBRE", 36, None),
@@ -225,6 +226,6 @@ def build_excel(periodo: str | None) -> tuple:
     hoja_detalle(
         wb, "NEGOCIOS",
         [("EJECUTIVO", 24, None), ("OPERACIÓN", 18, None), ("TIPO", 18, None)],
-        [[f["ejecutivo"], f["operacion"], f["producto_nombre"]] for f in _sin_ejecutivo(get_negocios_detalle(NEGOCIO, periodo)["filas"])],
+        [[f["ejecutivo"], f["operacion"], f["producto_nombre"]] for f in ordenar_por_apellido(_sin_ejecutivo(get_negocios_detalle(NEGOCIO, periodo)["filas"]))],
     )
     return guardar(wb), f"GM_{periodo[:7]}.xlsx"

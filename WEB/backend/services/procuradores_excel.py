@@ -14,7 +14,7 @@ from openpyxl import Workbook
 
 from services.excel_formato import AZUL, BLANCA, CELESTE, NARANJO, NEGRITA, PCT
 from services.excel_formato import celda as _celda
-from services.excel_formato import guardar
+from services.excel_formato import guardar, ordenar_por_apellido, por_apellido
 from services.excel_formato import col as _col
 from services.excel_formato import semaforo as _semaforo
 from services.procuradores_service import AUTOMATICAS, ETIQUETAS, MANUALES, TOPE_CUMPLIMIENTO, get_detalle, get_general
@@ -105,7 +105,7 @@ def _tabla(ws, top: int, cartera: dict, bloque: dict, terminos: dict, pcts: dict
 def _hoja_cumplimientos(ws, general: dict) -> None:
     ws.title = "CUMPLIMIENTOS"
     ws.sheet_view.showGridLines = False
-    carteras = [c for c in general["carteras"] if c["rows"]]
+    carteras = [{**c, "rows": ordenar_por_apellido(c["rows"])} for c in general["carteras"] if c["rows"]]
     claves = [(c["cartera"], f["ejecutivo"]) for c in carteras for f in c["rows"]]
     terminos = {k: [] for k in claves}
     pcts = {k: {} for k in claves}  # (cartera, procurador) -> variable -> celda %CUMPL
@@ -196,6 +196,6 @@ def build_excel(periodo: str | None) -> tuple[BytesIO, str]:
     wb = Workbook()
     _hoja_cumplimientos(wb.active, general)
     for variable in HOJAS_DETALLE:
-        _hoja_detalle(wb, variable, [f for f in detalle if f["variable"] == variable])
+        _hoja_detalle(wb, variable, sorted((f for f in detalle if f["variable"] == variable), key=lambda f: por_apellido(f["usuario"])))
 
     return guardar(wb), f"Procuradores_{general['periodo']}.xlsx"

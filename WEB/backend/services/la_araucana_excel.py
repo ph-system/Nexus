@@ -1,8 +1,8 @@
 """Excel de Caja La Araucana con el formato del de procuradores.
 
 Hoja CUMPLIMIENTOS: por ejecutivo el RECUPERO (todas las carteras sumadas) y el % aporte final (recupero de
-la ejecutiva sobre el recupero total). Debajo, los negocios (reprogramaciones) por tramo de deuda (desde octubre
-2026 solo el total). Los % son formulas, asi que se puede corregir un valor a mano. Luego el detalle de pagos
+la ejecutiva sobre el recupero total). Debajo, la cantidad de negocios (reprogramaciones) por tramo de deuda (desde
+octubre 2026 solo el total), sin su recupero. Los % son formulas, asi que se puede corregir un valor a mano. Luego el detalle de pagos
 (con el codigo del tipo de pago y la gestion que se lo lleva) y de negocios. La deuda asignada no va, ni la fila
 grupal Phoenix.
 """
@@ -14,6 +14,7 @@ from services.la_araucana_service import (
     APORTE_SOLO_EJECUTIVOS_DESDE, TRAMO_DEUDA_NEGOCIO, get_detalle_excel, get_negocios, get_resumen,
 )
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     ENTERO, FECHA, MONEDA, NARANJO, PCT2, TITULO,
     anchos_cumplimiento, formula, guardar, hoja_detalle, sin_phoenix, tabla_cumplimiento, valor,
 )
@@ -46,10 +47,10 @@ def _grupos(fila_total: int, total_recupero: float | None) -> list[tuple[str, li
 def _grupos_negocios(con_tramos: bool) -> list[tuple[str, list[dict]]]:
     return [
         *(
-            (titulo, [valor("N° REPROG.", f"{tramo}_q", ENTERO), valor("RECUPERO", f"{tramo}_recupero", MONEDA)])
+            (titulo, [valor("N° REPROG.", f"{tramo}_q", ENTERO)])
             for tramo, titulo in (TRAMOS_NEGOCIO if con_tramos else ())
         ),
-        ("TOTAL", [valor("N° REPROG.", "total_q", ENTERO), valor("RECUPERO", "total_recupero", MONEDA)]),
+        ("TOTAL", [valor("N° REPROG.", "total_q", ENTERO)]),
     ]
 
 
@@ -59,18 +60,16 @@ def _filas_resumen(rows: list[dict]) -> list[dict]:
     for row in sin_phoenix(rows):
         fila = filas.setdefault(row["ejecutivo"], {"ejecutivo": row["ejecutivo"], "recupero": 0.0})
         fila["recupero"] += float(row["recupero"] or 0)
-    return [filas[nombre] for nombre in sorted(filas)]
+    return [filas[nombre] for nombre in sorted(filas, key=por_apellido)]
 
 
 def _filas_negocios(rows: list[dict]) -> list[dict]:
     filas: dict[str, dict] = {}
     for row in sin_phoenix(rows):
-        fila = filas.setdefault(row["ejecutivo"], {"ejecutivo": row["ejecutivo"], "total_q": 0, "total_recupero": 0})
+        fila = filas.setdefault(row["ejecutivo"], {"ejecutivo": row["ejecutivo"], "total_q": 0})
         fila[f"{row['tramo_deuda']}_q"] = fila.get(f"{row['tramo_deuda']}_q", 0) + row["q_negocios"]
-        fila[f"{row['tramo_deuda']}_recupero"] = fila.get(f"{row['tramo_deuda']}_recupero", 0) + row["recupero"]
         fila["total_q"] += row["q_negocios"]
-        fila["total_recupero"] += row["recupero"]
-    return [filas[nombre] for nombre in sorted(filas)]
+    return [filas[nombre] for nombre in sorted(filas, key=por_apellido)]
 
 
 def build_excel(periodo: str | None) -> tuple:
@@ -112,7 +111,7 @@ def build_excel(periodo: str | None) -> tuple:
             [p["ejecutivo"], p["contrato"], p["rut"], p["tipo_cartera"], p["fecha_pago"], p["tipo_pago"], p["recupero"],
              p["criterio"], p["usuario"], p["fecha_gestion"], p["hora_gestion"], p["accion"], p["contacto"],
              p["respuesta"], p["observacion"]]
-            for p in sin_phoenix(detalle["pagos"])
+            for p in ordenar_por_apellido(sin_phoenix(detalle["pagos"]))
         ],
     )
     tramos = dict(TRAMOS_NEGOCIO)
@@ -121,7 +120,6 @@ def build_excel(periodo: str | None) -> tuple:
                     ("FECHA NEGOCIO", 14, FECHA)]
     if con_tramos:
         columnas_neg.append(("DEUDA", 15, MONEDA))
-    columnas_neg.append(("RECUPERO", 15, MONEDA))
     if con_tramos:
         columnas_neg.append(("TRAMO DEUDA", 22, None))
     hoja_detalle(
@@ -130,9 +128,8 @@ def build_excel(periodo: str | None) -> tuple:
         [
             [n["ejecutivo"], n["contrato"], n["rut"], n["tipo_cartera"], n["fecha_pago"]]
             + ([n["deuda"]] if con_tramos else [])
-            + [n["recupero"]]
             + ([tramos.get(n["tramo_deuda"], n["tramo_deuda"])] if con_tramos else [])
-            for n in sorted(sin_phoenix(negocios["detalle"]), key=lambda n: (n["ejecutivo"], str(n["fecha_pago"]), n["contrato"]))
+            for n in sorted(sin_phoenix(negocios["detalle"]), key=lambda n: (por_apellido(n["ejecutivo"]), str(n["fecha_pago"]), n["contrato"]))
         ],
     )
     periodo_archivo = f"{mes[5:7]}-{mes[:4]}"

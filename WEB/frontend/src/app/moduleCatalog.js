@@ -238,22 +238,6 @@ export const modulePanels = [
     ],
   },
   {
-    code: "rrhh",
-    title: "Panel RRHH",
-    description: "Planillas de cumplimiento por negocio y consolidado del mes.",
-    path: "/rrhh",
-    accent: "indigo",
-    modules: [
-      {
-        code: "rrhh",
-        title: "Cumplimientos de Campañas",
-        description: "Exporta las variables y el cumplimiento de cada ejecutivo por negocio, y el consolidado del mes.",
-        path: "/rrhh/cumplimientos",
-        buttonLabel: "Abrir Cumplimientos",
-      },
-    ],
-  },
-  {
     code: "facturas",
     title: "Facturas",
     description: "Factura simulada de cada negocio, día a día según los pagos que trae el bench.",

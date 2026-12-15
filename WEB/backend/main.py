@@ -32,7 +32,6 @@ from routers.kpi_operacional import router as kpi_operacional_router
 from routers.la_araucana import router as la_araucana_router
 from routers.metas import router as metas_router
 from routers.procuradores import router as procuradores_router
-from routers.rrhh import router as rrhh_router
 from routers.sc_piloto import router as sc_piloto_router
 from routers.sc_tardia import router as sc_tardia_router
 from routers.sc_temprana import router as sc_temprana_router
@@ -103,7 +102,6 @@ app.include_router(admin_users_router, prefix="/api/admin", tags=["admin-users"]
 app.include_router(administrativas_router, prefix="/api/administrativas", tags=["administrativas"])
 app.include_router(contactabilidad_router, prefix="/api/contactabilidad", tags=["contactabilidad"])
 app.include_router(estrategia_asignacion_router, prefix="/api/estrategia-asignacion", tags=["estrategia-asignacion"])
-app.include_router(rrhh_router, prefix="/api/rrhh", tags=["rrhh"])
 app.include_router(carterizados_router, prefix="/api/carterizados", tags=["carterizados"])
 app.include_router(metas_router, prefix="/api/metas", tags=["metas"])
 app.include_router(datos_router, prefix="/api/datos", tags=["datos"])

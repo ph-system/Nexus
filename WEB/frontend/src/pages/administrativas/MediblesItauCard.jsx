@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { addItauMedibles, deleteItauMedible, fetchItauMedibles } from "../../api";
+import { addItauMedibles, clearItauMedibles, deleteItauMedible, fetchItauMedibles } from "../../api";
 import { LoadingState, SectionCard } from "../../components/productividad/ui";
 import MediblesBuscador from "./MediblesBuscador";
 import useDataVersion from "../../hooks/useDataVersion";
@@ -124,6 +124,24 @@ export default function MediblesItauCard() {
     try {
       const body = await deleteItauMedible({ periodo, ...filtro });
       setData(body);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function onClearAll() {
+    if (!window.confirm(`¿Quitar todos los casos medibles de ${periodo}? El mes quedará midiendo todos los casos del canal y fases fijos.`)) {
+      return;
+    }
+    setSaving(true);
+    setError("");
+    setAviso("");
+    try {
+      const body = await clearItauMedibles(periodo);
+      setData(body);
+      setForm((prev) => ({ ...prev, valores: [] }));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -272,9 +290,14 @@ export default function MediblesItauCard() {
               </div>
             ))}
           </dl>
-          <p className="pd-small pd-muted mt-3 mb-0">
-            El canal y las fases son fijos. Si agregas valores en más de una columna, el caso debe cumplir todas. Por ejemplo, un detalle marca y un segmento de la lista.
-          </p>
+          <div className="d-flex align-items-start justify-content-between gap-3 mt-3">
+            <p className="pd-small pd-muted mb-0">
+              El canal y las fases son fijos. Si agregas valores en más de una columna, el caso debe cumplir todas. Por ejemplo, un detalle marca y un segmento de la lista.
+            </p>
+            <button type="button" className="pd-btn pd-btn-danger text-nowrap" disabled={saving} onClick={onClearAll}>
+              <i className="bi bi-trash" aria-hidden="true" /> Limpiar todos
+            </button>
+          </div>
         </>
       ) : (
         <div className="alert alert-warning mb-0">

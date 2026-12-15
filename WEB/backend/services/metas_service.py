@@ -213,7 +213,7 @@ def _revisar_sth(mes: str, datos: dict[str, list[dict]]):
         elif producto == "tarjeta":
             esperado = {"Ciclo 0", "Multiciclo"}
         else:
-            esperado = {f"Ciclo {c}" for c in sth.PRODUCT_CONFIG[producto]["ciclos"]}
+            esperado = {f"Ciclo {c}" for c in sth.ciclos_del_periodo(producto, periodo)}
         if f["tramo"] not in esperado:
             avisos.append(f"{f['producto']} se mide en {_mes_texto(mes)} por {', '.join(sorted(esperado))}: "
                           f"la meta de {f['tramo']} no se usará.")
@@ -310,10 +310,10 @@ NEGOCIOS: dict[str, Negocio] = {
                 Col("producto", "Producto", "opcion", clave=True,
                     opciones=_ops(*(c["nombre_meta"] for c in sth.PRODUCT_CONFIG.values() if not c.get("sin_meta")))),
                 Col("tramo", "Ciclo", "opcion", clave=True,
-                    opciones=_ops("Ciclo 0", "Ciclo 1", "Ciclo 2", "Ciclo 3", "Multiciclo", sth.MULTIPRODUCTO_TRAMO)),
+                    opciones=_ops(*(f"Ciclo {c}" for c in range(8)), "Multiciclo", sth.MULTIPRODUCTO_TRAMO)),
                 Col("meta_contenido_pct", "Meta contención %", "pct", positivo=True),
                 Col("ponderador_nivel_1_pct", "Peso %", "pct"),
-            ), descripcion="Las carteras digitales no llevan meta."),),
+            ), descripcion="Desde diciembre 2026 las carteras digitales llevan meta por ciclo (Hipoteca Digital 4 a 7, Consumo Digital 3 a 6)."),),
             _revisar_sth,
         ),
         Negocio(

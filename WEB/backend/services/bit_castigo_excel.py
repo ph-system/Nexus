@@ -11,6 +11,7 @@ from openpyxl import Workbook
 
 from services.bit_castigo_service import get_detalle, get_general, get_nuevos_convenios
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     CELESTE, ENTERO, MONEDA, NARANJO, PCT, PCT2, TITULO,
     anchos_cumplimiento, guardar, hoja_detalle, ratio, sin_phoenix, tabla_cumplimiento, valor,
 )
@@ -52,7 +53,7 @@ def _si_no(valor_bool: bool) -> str:
 
 
 def _orden(fila: dict) -> tuple:
-    return (fila["ejecutivo"], fila["rut"])
+    return (por_apellido(fila["ejecutivo"]), fila["rut"])
 
 
 def _ejecutiva_recupero(fila: dict) -> str:
@@ -71,7 +72,7 @@ def build_excel(periodo: str | None) -> tuple:
     ws.title = "CUMPLIMIENTOS"
     ws.sheet_view.showGridLines = False
     ws.cell(row=1, column=2, value="BANCO INTERNACIONAL CASTIGO").font = TITULO
-    filas = sorted(({**f, "meta": meta} for f in sin_phoenix(general["rows"])), key=lambda f: f["ejecutivo"])
+    filas = sorted(({**f, "meta": meta} for f in sin_phoenix(general["rows"])), key=lambda f: por_apellido(f["ejecutivo"]))
     if filas:
         tabla_cumplimiento(ws, 3, "CARTERA", "CASTIGO", filas, _grupos(meta, hay_cobertura))
     anchos_cumplimiento(ws)
@@ -85,7 +86,7 @@ def build_excel(periodo: str | None) -> tuple:
             [_ejecutiva_recupero(f), f["rut"], f["deuda"], f["recupero"], _si_no(f["nuevos_convenios"]), f["abono_inicial"]]
             for f in sorted(
                 detalle["recupero"],
-                key=lambda f: (_ejecutiva_recupero(f) == SIN_EJECUTIVA, _ejecutiva_recupero(f), f["rut"]),
+                key=lambda f: (_ejecutiva_recupero(f) == SIN_EJECUTIVA, por_apellido(_ejecutiva_recupero(f)), f["rut"]),
             )
         ],
     )

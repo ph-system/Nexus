@@ -11,6 +11,7 @@ from services.itau_vencida_medibles_service import (
     FiltroDuplicado,
     FiltroInvalido,
     add_medibles,
+    clear_medibles,
     delete_medible,
     get_medibles,
     replace_medibles,
@@ -130,6 +131,11 @@ def itau_medibles_sugerir(payload: SugerirMediblesRequest) -> dict:
     return _medibles_call(
         sugerir_medibles, payload.periodo, payload.fecha_carga, [m.model_dump() for m in payload.montos], payload.unidad
     )
+
+
+@itau_router.delete("/itau/medibles/todos")
+def itau_medibles_clear(periodo: str = Query(...)) -> dict:
+    return _medibles_call(clear_medibles, periodo)
 
 
 @itau_router.delete("/itau/medibles")

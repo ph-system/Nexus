@@ -12,6 +12,7 @@ from openpyxl import Workbook
 
 from services.bit_service import TRAMOS, get_detalle, get_general, get_negocios, get_negocios_detalle
 from services.excel_formato import (
+    ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, MONEDA, NARANJO, PCT, PCT2, TITULO,
     anchos_cumplimiento, celda, columnas_grupos, formula, guardar, hoja_detalle, ratio, sin_phoenix,
     tabla_cumplimiento, valor,
@@ -95,7 +96,7 @@ def _filas(general: dict, negocios: dict, ponderaciones: dict[str, float], metas
         for tramo in TRAMOS:
             fila.setdefault(f"{tramo}_pondera", ponderaciones[tramo])
             fila.setdefault(f"{tramo}_meta_pct", metas_pct[tramo])
-    return [filas[nombre] for nombre in sorted(filas)]
+    return [filas[nombre] for nombre in sorted(filas, key=por_apellido)]
 
 
 def _rut(row: dict) -> str:
@@ -146,7 +147,7 @@ def build_excel(periodo: str | None) -> tuple:
             [r["ejecutivo"], _rut(r), str(r.get("con_no") or "").strip(), r["tramo"], r["mto_inicial"],
              r["mto_contenido"], "SI" if r.get("contiene") else "NO", metas_pct.get(r["tramo"]),
              str(r.get("tipo_cont") or "").strip()]
-            for r in sorted(sin_phoenix(operaciones), key=lambda r: (r["ejecutivo"], r["tramo"], str(r.get("con_no") or "")))
+            for r in sorted(sin_phoenix(operaciones), key=lambda r: (por_apellido(r["ejecutivo"]), r["tramo"], str(r.get("con_no") or "")))
         ],
     )
     hoja_detalle(
@@ -154,7 +155,7 @@ def build_excel(periodo: str | None) -> tuple:
         [("EJECUTIVO", 28, None), ("OPERACIÓN", 18, None), ("PRODUCTO", 8, None), ("TIPO", 18, None)],
         [
             [f["ejecutivo"], f["operacion"], f["producto"], f["producto_nombre"]]
-            for f in sin_phoenix(get_negocios_detalle(filtros)["filas"])
+            for f in ordenar_por_apellido(sin_phoenix(get_negocios_detalle(filtros)["filas"]))
         ],
     )
     return guardar(wb), f"BIT_Vigente_{periodo}.xlsx"

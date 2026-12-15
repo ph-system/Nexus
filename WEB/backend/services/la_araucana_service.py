@@ -15,13 +15,21 @@ EJECUTIVOS_TABLE = "dbo.tmp_ejecutivos"
 
 CARTERA_CRM = 531
 TIPOS_PAGO_VALIDOS = ["E-ACTSEGCES", "E-MANUAL", "E-INTER-CC", "E-CC"]
-# Los negocios (reprogramaciones) vienen en la misma tabla de pagos con este tipo de pago.
-TIPOS_PAGO_NEGOCIO = ["NE-REPRO"]
+# Los negocios (reprogramaciones) vienen en la misma tabla de pagos con estos tipos de pago. Las repactaciones
+# (NE-REPAC) cuentan como una reprogramacion mas.
+TIPOS_PAGO_NEGOCIO = ["NE-REPRO", "NE-REPAC"]
 # En los negocios manda la reprogramacion: si una ejecutiva registro en el mes una de estas respuestas, o una gestion
 # cuya observacion menciona "repro", el negocio es suyo aunque la gestion sea posterior a la fecha de pago (tambien
 # desde SOLO_GESTION_ANTES_DEL_PAGO_DESDE).
 RESPUESTA_REPRO_GRABADA = "REPROGRAMACION GRABADA"
-RESPUESTAS_REPRO_NEGOCIO = ["REPROGRAMACION GRABADA", "COMPROMISO REPROGRAMACION", "SEGUIMIENTO REPROGRAMACION"]
+# En cartera castigo la reprogramacion se gestiona como convenio: el acuerdo de convenio y su seguimiento tambien cuentan.
+RESPUESTAS_REPRO_NEGOCIO = [
+    "REPROGRAMACION GRABADA",
+    "COMPROMISO REPROGRAMACION",
+    "SEGUIMIENTO REPROGRAMACION",
+    "ACUERDO DE CONVENIO CASTIGO",
+    "SEGUIMIENTO ACUERDO CASTIGO",
+]
 # Desde este mes un negocio sin gestion de reprogramacion de una ejecutiva (ni por respuesta ni por observacion) va a
 # PHOENIX.
 NEGOCIO_SOLO_CON_REPRO_DESDE = "2026-10"
@@ -757,7 +765,7 @@ def get_resumen(filters: dict) -> dict:
 
 @cached_view
 def get_negocios(filters: dict) -> dict:
-    """Negocios del mes (pagos NE-REPRO) asignados a la ejecutiva de la mejor gestion del RUT.
+    """Negocios del mes (pagos NE-REPRO y NE-REPAC) asignados a la ejecutiva de la mejor gestion del RUT.
 
     Usa la misma regla de atribucion que el recupero. Los negocios sin gestion en el mes se
     cuentan en PHOENIX; `sin_gestion` informa cuantos son.
@@ -867,8 +875,13 @@ def _detalle_folios(periodo: str) -> list[dict]:
 
 
 def get_detalle(filters: dict) -> dict:
-    """Detalle paginado de los folios asignados en el mes. Los filtros se aplican en memoria."""
-    rows = _detalle_folios(str(filters.get("periodo") or ""))
+    """Detalle paginado de los folios con recupero en el mes (sin la asignacion: ni folios sin pago ni deuda).
+    Los filtros se aplican en memoria."""
+    rows = [
+        {k: v for k, v in r.items() if k != "deuda"}
+        for r in _detalle_folios(str(filters.get("periodo") or ""))
+        if float(r["recupero"] or 0) != 0
+    ]
     usuarios = sorted({str(r["usuario_gestion"]).strip().upper() for r in rows if r["usuario_gestion"]})
 
     def norm(value) -> str:
@@ -878,7 +891,6 @@ def get_detalle(filters: dict) -> dict:
     tipo_cartera = norm(filters.get("tipo_cartera"))
     ejecutivo = norm(filters.get("ejecutivo"))
     usuario = norm(filters.get("usuario_gestion"))
-    con_pago = str(filters.get("con_pago") or "").strip()
     if buscar:
         rows = [r for r in rows if buscar in norm(r["folio"]) or buscar in norm(r["rut"])]
     if tipo_cartera:
@@ -887,8 +899,6 @@ def get_detalle(filters: dict) -> dict:
         rows = [r for r in rows if norm(r["ejecutivo"]) == ejecutivo]
     if usuario:
         rows = [r for r in rows if norm(r["usuario_gestion"]) == usuario]
-    if con_pago in ("0", "1"):
-        rows = [r for r in rows if (float(r["recupero"] or 0) != 0) == (con_pago == "1")]
 
     page = max(1, int(filters.get("page") or 1))
     page_size = max(1, min(500, int(filters.get("page_size") or 100)))
