@@ -1,8 +1,7 @@
 """Excel de Itau Vigente con el formato del de procuradores.
 
 Hoja CUMPLIMIENTOS: tabla principal con el cumplimiento de cada ejecutivo por variable (Consumo, Hipotecario y,
-en los meses que lo llevan, Castigo), el % FINAL ponderado y, desde octubre 2026, el % aporte y la cobertura de
-gestion. Debajo, el DETALLE CUMPLIMIENTO: una tabla por producto con los saldos de cada fase (META $ = saldo
+en los meses que lo llevan, Castigo), sin % FINAL; desde octubre 2026, el % aporte y la cobertura de gestion. Debajo, el DETALLE CUMPLIMIENTO: una tabla por producto con los saldos de cada fase (META $ = saldo
 inicial x meta de la fase) y el %CUMPL del producto (contenido / meta $, tope 130%), y la del castigo. La tabla
 principal lee esos cuadros con formulas, asi que se puede corregir un valor o una ponderacion a mano.
 En los meses con meta grupal todos los ejecutivos llevan el %CUMPL de la fila TOTAL.
@@ -147,9 +146,11 @@ def _hoja_cumplimientos(ws, general: dict, negocios: dict) -> None:
         den = "+".join(f"IF(ISNUMBER({x}),{p},0)" for x, p in pares)
         return f'=IF(({den})=0,"N/D",({num})/({den}))' if pares else '="N/D"'
 
+    # Itau Vigente no lleva el % final/grupal: solo el de cada variable (desde octubre 2026, % aporte y cobertura).
+    con_final = False
     principal = [(f"{CUMPL} GRUPAL" if grupal else CUMPL, [
         *(formula(item[0], PCT, variable(item)) for item in detalle),
-        formula("% FINAL", PCT, final),
+        *([formula("% FINAL", PCT, final)] if con_final else []),
     ])]
     if general.get("con_aporte_cobertura"):
         cont_total = TOP + 2 + n
