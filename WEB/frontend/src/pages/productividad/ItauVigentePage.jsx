@@ -109,6 +109,8 @@ export default function ItauVigentePage() {
   const conEfectivo = metadata.efectivo !== false && !(filters.fecha_carga >= "2026-10-01");
   // % aporte y cobertura gestión solo desde octubre 2026 (APORTE_COBERTURA_DESDE en el backend).
   const conAporteCobertura = metadata.aporteCobertura === true;
+  // Itaú Vigente no muestra el cumplimiento final/grupal: desde octubre 2026 cierran % aporte y cobertura gestión.
+  const conFinal = false;
   const aporteValues = rows.map((row) => row.pct_aporte).filter((value) => value != null).sort((a, b) => a - b);
   const aporteThresholds = { p33: percentile(aporteValues, 0.33), p66: percentile(aporteValues, 0.66) };
 
@@ -319,6 +321,9 @@ export default function ItauVigentePage() {
   }
 
   function renderFinalCell(row) {
+    if (!conFinal) {
+      return null;
+    }
     return (
       <td className="pd-num pd-group-start">
         <span className={cumplimientoFraccionClass(row.cumplimiento)}>{formatCumpl(row.cumplimiento)}</span>
@@ -449,7 +454,7 @@ export default function ItauVigentePage() {
           {renderFaseCells(fase, "hipotecario")}
           {/* El castigo y el cumplimiento final no se abren por fase. */}
           {castigo && <td colSpan={2} className="pd-num pd-group-start pd-cell-muted">—</td>}
-          <td className="pd-num pd-group-start pd-cell-muted">—</td>
+          {conFinal && <td className="pd-num pd-group-start pd-cell-muted">—</td>}
           {conAporteCobertura && <td className="pd-num pd-group-start pd-cell-muted">—</td>}
           {conAporteCobertura && <td className="pd-num pd-group-start pd-cell-muted">—</td>}
         </tr>
@@ -492,7 +497,7 @@ export default function ItauVigentePage() {
                 </span>
               </th>
             )}
-            <th rowSpan={2} className="pd-num pd-th-key pd-group-start">{grupal ? "Cumplimiento grupal" : "Cumplimiento Final"}</th>
+            {conFinal && <th rowSpan={2} className="pd-num pd-th-key pd-group-start">{grupal ? "Cumplimiento grupal" : "Cumplimiento Final"}</th>}
             {conAporteCobertura && <th rowSpan={2} className="pd-num pd-group-start">% Aporte</th>}
             {conAporteCobertura && <th rowSpan={2} className="pd-num pd-group-start">Cobertura gestión</th>}
           </tr>
