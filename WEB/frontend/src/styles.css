@@ -2483,3 +2483,49 @@ th {
   font-weight: 600;
   border-bottom: 1px solid #e2e8f0;
 }
+
+/* ---------------- Imprimir (Ctrl+P); el PDF se arma en el servidor ---------------- */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 10mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  /* Tablas y graficos completos (sin barras de desplazamiento) y sin cortar tarjetas entre paginas. */
+  .kpo-table-wrap,
+  .contact-chart-wrap,
+  .table-responsive {
+    overflow: visible !important;
+  }
+
+  .kpo section,
+  .kpo .kpo-card,
+  .contact-section,
+  .contact-kpi-grid > * {
+    break-inside: avoid;
+  }
+
+  .contact-page,
+  .kpo {
+    padding: 0 !important;
+    max-width: none !important;
+  }
+}

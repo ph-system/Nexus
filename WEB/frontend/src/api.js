@@ -309,6 +309,23 @@ export async function fetchKpiOperacionalFilters(filters = {}) {
   return res.json();
 }
 
+export async function fetchKpiOperacionalFoto() {
+  const res = await apiFetch(`${API_BASE}/api/kpi-operacional/foto`);
+  if (!res.ok) {
+    throw new Error(await detalleError(res, "No se pudo consultar la foto del KPI Operacional"));
+  }
+  return res.json();
+}
+
+// Solo super admin: vuelve a armar la foto del dia del KPI Operacional (en segundo plano).
+export async function recalcularKpiOperacional() {
+  const res = await apiFetch(`${API_BASE}/api/kpi-operacional/recalcular`, { method: "POST" });
+  if (!res.ok) {
+    throw new Error(await detalleError(res, "No se pudo iniciar el recálculo del KPI Operacional"));
+  }
+  return res.json();
+}
+
 export async function fetchKpiOperacionalDashboard(filters) {
   const res = await apiFetch(withQuery(`${API_BASE}/api/kpi-operacional/dashboard`, filters));
   if (!res.ok) {
@@ -636,6 +653,18 @@ async function fetchContactabilidad(path, filters, options = {}) {
 }
 
 export const fetchContactabilidadItauDashboard = (filters, options) => fetchContactabilidad("dashboard", filters, options);
+
+// Informes PDF armados en el servidor (mismos filtros que la pagina).
+export async function downloadKpiOperacionalPdf(filters) {
+  return downloadExcelFile(withQuery(`${API_BASE}/api/kpi-operacional/pdf`, filters), "KPI_Operacional.pdf");
+}
+
+export async function downloadContactabilidadItauPdf(filters) {
+  return downloadExcelFile(
+    withQuery(`${API_BASE}/api/contactabilidad/itau-vencida/pdf`, filters),
+    "Contactabilidad_Itau_Vencida.pdf"
+  );
+}
 
 export async function downloadContactabilidadItauDetalle(filters) {
   return downloadExcelFile(

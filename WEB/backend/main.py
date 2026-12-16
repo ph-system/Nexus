@@ -3,8 +3,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import contactabilidad_foto
 import datos_version
 import kpi_auto
+import kpi_foto
 import precalentar
 import recupero_sc
 import recupero_tanner
@@ -44,6 +46,8 @@ async def lifespan(_app: FastAPI):
     precalentar.iniciar()
     datos_version.iniciar()
     kpi_auto.iniciar()
+    kpi_foto.iniciar()
+    contactabilidad_foto.iniciar()
     recupero_tanner.iniciar()
     recupero_sc.iniciar()
     yield

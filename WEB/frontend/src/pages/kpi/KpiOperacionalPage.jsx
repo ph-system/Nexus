@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { saveDownload } from "../../utils/download";
+import { useAuth } from "../../auth/AuthContext";
 
-import { fetchKpiOperacionalDashboard, fetchKpiOperacionalFilters } from "../../api";
+import {
+  downloadKpiOperacionalPdf,
+  fetchKpiOperacionalDashboard,
+  fetchKpiOperacionalFilters,
+  fetchKpiOperacionalFoto,
+  recalcularKpiOperacional,
+} from "../../api";
 import useDataVersion from "../../hooks/useDataVersion";
 import { SIN_NEGOCIO_KPI } from "./sinNegocio";
 
@@ -22,10 +30,13 @@ const C = {
 
 const FILTER_ORDER = ["mandante", "cartera", "tramo", "producto", "zona", "canal"];
 // Cada filtro guarda los valores elegidos; vacio = todos.
-const emptyFilters = { mandante: [], cartera: [], tramo: [], producto: [], zona: [], canal: [] };
+// medible: solo Itau Vencida; no depende de los demas filtros (solo se limpia al cambiar el mandante).
+const emptyFilters = { mandante: [], cartera: [], tramo: [], producto: [], zona: [], canal: [], medible: [] };
 // Con mas opciones que esto, el filtro deja elegir varias (salvo el mandante, que es de a uno).
 const MAX_OPCIONES_SIMPLE = 2;
-const emptyOptions = { mandantes: [], labels: {}, visibles: {}, carteras: [], tramos: [], productos: [], zonas: [], canales: [] };
+// Filtro -> lista de opciones que entrega /filtros.
+const OPCIONES_DE = { cartera: "carteras", tramo: "tramos", producto: "productos", zona: "zonas", canal: "canales", medible: "medibles" };
+const emptyOptions = { mandantes: [], labels: {}, visibles: {}, carteras: [], tramos: [], productos: [], zonas: [], canales: [], medibles: [] };
 
 // ------------------------------------------------------------
 // Formato
@@ -92,6 +103,18 @@ function cutLabel(iso) {
   return `${Number(day)} de ${MONTHS[Number(month) - 1]}`;
 }
 
+// "pagos al 15 de diciembre · gestiones al 15 de diciembre"; si cada mandante llega a un dia distinto, el rango.
+function datosAlTexto(datosAl) {
+  const parte = (clave, nombre) => {
+    const fechas = [...new Set(Object.values(datosAl || {}).map((d) => d[clave]).filter(Boolean))].sort();
+    if (!fechas.length) return "";
+    if (fechas.length === 1) return `${nombre} al ${cutLabel(fechas[0])}`;
+    const [, , d1] = fechas[0].split("-");
+    return `${nombre} del ${Number(d1)} al ${cutLabel(fechas[fechas.length - 1])} según mandante`;
+  };
+  return [parte("pagos", "pagos"), parte("gestiones", "gestiones")].filter(Boolean).join(" · ");
+}
+
 // ------------------------------------------------------------
 // Lectura de la variacion: direccion y si es buena o mala
 // ------------------------------------------------------------
@@ -108,10 +131,12 @@ function trend(kpi, sentido) {
 
 const ARROW = { up: "▲", down: "▼", flat: "=", none: "" };
 
-// Mes anterior al corte equivalente (mismos dias habiles para el cierre que hoy) o, si ya no quedan, su cierre.
+// Mes anterior al corte equivalente (mismos dias habiles para el cierre que los ultimos datos) o, si ya no quedan,
+// su cierre. Con mandantes cuyos datos llegan hasta dias distintos, cada uno se compara a la altura de los suyos.
 function refLabel(mes) {
   if (!mes) return "el mes anterior";
   const nombre = monthName(mes.periodo);
+  if (mes.corte_equivalente_varios) return `${nombre} a la misma altura de los datos de cada mandante`;
   if (!mes.corte_equivalente || mes.corte_equivalente === mes.corte) return `el cierre de ${nombre}`;
   const n = mes.dias_habiles_restantes;
   const [, month, day] = mes.corte_equivalente.split("-");
@@ -161,7 +186,13 @@ function MiniColumns({ kpi, meses, label, kpi2, label2 }) {
         {rows.map((row, i) => {
           const current = i === rows.length - 1;
           const alCorte = !current && row.corte_equivalente && row.corte_equivalente !== row.corte;
-          const cuando = current || alCorte ? `${monthName(row.periodo)} al ${cutLabel(alCorte ? row.corte_equivalente : row.corte)}` : `cierre de ${monthName(row.periodo)}`;
+          const cuando = current
+            ? `${monthName(row.periodo)} con los últimos datos`
+            : row.corte_equivalente_varios
+              ? `${monthName(row.periodo)} a la altura de cada mandante`
+              : alCorte
+                ? `${monthName(row.periodo)} al ${cutLabel(row.corte_equivalente)}`
+                : `cierre de ${monthName(row.periodo)}`;
           const cierre = alCorte && row.cierre != null && row.cierre !== row.value ? ` · cierre: ${format(row.cierre)}` : "";
           return (
             <div key={row.periodo} className={`kpo-mini-col${current ? " is-current" : ""}`} title={`${label} · ${cuando}: ${format(row.value)}${kpi2 ? ` · ${label2}: ${format(row.value2)}` : ""}${cierre}`}>
@@ -460,6 +491,13 @@ function MultiSelect({ id, label, value, options, allLabel, onChange }) {
   );
 }
 
+// "2026-12-16T09:02:11" -> "16/12/2026 09:02"
+function fechaHora(iso) {
+  const [fecha, hora = ""] = String(iso).split("T");
+  const [y, m, d] = fecha.split("-");
+  return `${d}/${m}/${y} ${hora.slice(0, 5)}`.trim();
+}
+
 // ------------------------------------------------------------
 // Pagina
 // ------------------------------------------------------------
@@ -470,6 +508,51 @@ export default function KpiOperacionalPage() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const { user } = useAuth();
+  const esSuperAdmin = user?.role === "super_admin";
+  // Foto del dia (backend kpi_foto.py): hora en que se calcularon los datos y si se esta recalculando.
+  const [foto, setFoto] = useState(null);
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchKpiOperacionalFoto()
+      .then((res) => active && setFoto(res))
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [dataVersion]);
+
+  // Mientras se recalcula se consulta cada 10 s; al terminar sube la version de datos y la pagina pide de nuevo.
+  useEffect(() => {
+    if (!foto?.calculando) return undefined;
+    const id = window.setInterval(() => {
+      fetchKpiOperacionalFoto().then(setFoto).catch(() => {});
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [foto?.calculando]);
+
+  async function recalcular() {
+    if (!window.confirm("¿Recalcular ahora el KPI Operacional para todos? Toma unos minutos; mientras tanto se sigue viendo la foto actual.")) return;
+    try {
+      setFoto(await recalcularKpiOperacional());
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function exportarPdf() {
+    setPdfBusy(true);
+    try {
+      const file = await downloadKpiOperacionalPdf(filters);
+      saveDownload(file.blob, file.filename);
+    } catch (err) {
+      setError(err.message || "No se pudo generar el PDF");
+    } finally {
+      setPdfBusy(false);
+    }
+  }
 
   // Los filtros especificos dependen del mandante (y de la cartera elegida).
   useEffect(() => {
@@ -503,13 +586,36 @@ export default function KpiOperacionalPage() {
     };
   }, [filters, dataVersion]);
 
+  // Al llegar las opciones se quitan los valores elegidos que ya no existen (o filtros que dejaron de verse),
+  // asi cambiar la fase no borra el producto elegido y viceversa.
+  useEffect(() => {
+    setFilters((prev) => {
+      let cambio = false;
+      const next = { ...prev };
+      Object.entries(OPCIONES_DE).forEach(([field, key]) => {
+        const validos = new Set((options[key] || []).map((o) => (typeof o === "string" ? o : o.valor)));
+        const quedan = prev[field].filter((v) => validos.has(v));
+        if (quedan.length !== prev[field].length) {
+          next[field] = quedan;
+          cambio = true;
+        }
+      });
+      return cambio ? next : prev;
+    });
+  }, [options]);
+
   function onFilter(field, value) {
     setFilters((prev) => {
       const next = { ...prev, [field]: value };
-      // Al cambiar un filtro se limpian los que dependen de el.
-      FILTER_ORDER.slice(FILTER_ORDER.indexOf(field) + 1).forEach((key) => {
-        next[key] = [];
-      });
+      // Mandante y cartera cambian que filtros y opciones existen: se limpian los que vienen despues.
+      // Fase, producto, zona, canal y medible no se limpian entre si (las opciones que dejan de existir se
+      // quitan al llegar las nuevas opciones).
+      if (field === "mandante" || field === "cartera") {
+        FILTER_ORDER.slice(FILTER_ORDER.indexOf(field) + 1).forEach((key) => {
+          next[key] = [];
+        });
+      }
+      if (field === "mandante") next.medible = [];
       return next;
     });
   }
@@ -523,8 +629,11 @@ export default function KpiOperacionalPage() {
   const prevMonth = anterior ? monthName(anterior) : "el mes anterior";
   const prevRef = refLabel(meses[1]);
   const restantes = data?.dias_habiles_restantes;
+  const datosAl = datosAlTexto(data?.datos_al);
   // Los filtros especificos y el detalle por tramo solo aplican con un unico mandante elegido.
   const mandante = filters.mandante.length === 1 ? filters.mandante[0] : "";
+  // Por mandante (sin un mandante elegido): hasta que dia llegan los pagos de cada uno.
+  const pagosAlCol = !mandante && Object.keys(data?.datos_al || {}).length > 0;
   const tramoLabel = mandante ? labels.tramo || "Tramo" : "Mandante";
   const alcance = [
     filters.mandante.join(", ") || "Todos los mandantes",
@@ -533,6 +642,7 @@ export default function KpiOperacionalPage() {
     filters.tramo.join(", "),
     filters.zona.length > 0 && `Zona ${filters.zona.join(", ")}`,
     filters.canal.length > 0 && `Canal ${filters.canal.join(", ")}`,
+    filters.medible.length > 0 && `Medible ${filters.medible.join(", ")}`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -614,13 +724,41 @@ export default function KpiOperacionalPage() {
           </div>
           <h1 className="kpo-title">KPI Operacional</h1>
           <p className="kpo-subtitle">
-            Cómo va el mes <strong>hoy</strong>, comparado con los 3 meses anteriores <strong>al mismo día hábil</strong> antes
-            del cierre{restantes != null && ` (quedan ${restantes} ${restantes === 1 ? "día hábil" : "días hábiles"})`}.
+            Cómo va el mes con <strong>los últimos datos cargados</strong>, comparado con los 3 meses anteriores{" "}
+            <strong>a la misma altura</strong> antes del cierre
+            {restantes != null && ` (quedan ${restantes} ${restantes === 1 ? "día hábil" : "días hábiles"})`}.
           </p>
+          {datosAl && (
+            <p className="kpo-subtitle kpo-foto">
+              Datos del mes: <strong>{datosAl}</strong>
+            </p>
+          )}
+          {foto?.fecha_hora && (
+            <p className="kpo-subtitle kpo-foto">
+              Datos calculados el <strong>{fechaHora(foto.fecha_hora)}</strong> · se actualizan cada día a las {foto.hora_diaria}
+              {foto.calculando && <span className="no-print"> · Recalculando… (sigues viendo estos datos)</span>}
+            </p>
+          )}
+        </div>
+        <div className="kpo-header-actions no-print">
+          {esSuperAdmin && (
+            <button
+              type="button"
+              className="kpo-btn"
+              onClick={recalcular}
+              disabled={!!foto?.calculando}
+              title="Solo super admin: vuelve a calcular el KPI con los datos de ahora"
+            >
+              <i className="bi bi-arrow-clockwise" aria-hidden="true" /> {foto?.calculando ? "Recalculando…" : "Recalcular ahora"}
+            </button>
+          )}
+          <button type="button" className="kpo-btn" onClick={exportarPdf} disabled={loading || !data || pdfBusy} title="Descargar esta vista en PDF">
+            <i className="bi bi-file-earmark-pdf" aria-hidden="true" /> {pdfBusy ? "Generando PDF…" : "Exportar PDF"}
+          </button>
         </div>
       </header>
 
-      <section className="kpo-filters" aria-label="Filtros">
+      <section className="kpo-filters no-print" aria-label="Filtros">
         <Select id="kpo-mandante" label="Mandante" value={filters.mandante} options={options.mandantes} allLabel="Todos" multiple={false} onChange={(v) => onFilter("mandante", v)} />
         {visibles.cartera && (
           <Select id="kpo-cartera" label={labels.cartera} value={filters.cartera} options={options.carteras} allLabel="Todas" onChange={(v) => onFilter("cartera", v)} />
@@ -636,6 +774,9 @@ export default function KpiOperacionalPage() {
         )}
         {visibles.canal && (
           <Select id="kpo-canal" label={labels.canal} value={filters.canal} options={options.canales} allLabel="Todos" onChange={(v) => onFilter("canal", v)} />
+        )}
+        {visibles.medible && (
+          <Select id="kpo-medible" label={labels.medible || "Medible"} value={filters.medible} options={options.medibles} allLabel="Todos" onChange={(v) => onFilter("medible", v)} />
         )}
         <button type="button" className="kpo-btn" onClick={() => setFilters(emptyFilters)}>
           Limpiar filtros
@@ -782,6 +923,20 @@ export default function KpiOperacionalPage() {
             />
             <KpiCard label="% cumplidos" help="De los compromisos generados, cuántos se pagaron." kpi={kpis.pct_cumplidos} meses={meses} />
             <KpiCard
+              label="Clientes con promesa"
+              help="Clientes con al menos una promesa de pago en el mes (como el panel de Contactabilidad)."
+              kpi={kpis.clientes_promesa}
+              meses={meses}
+              note={kpis.pct_clientes_promesa?.valores[0] != null ? `${fPct(kpis.pct_clientes_promesa.valores[0])} de los clientes asignados.` : ""}
+            />
+            <KpiCard
+              label="% clientes con promesa cumplida"
+              help="De los clientes con promesa, cuántos pagaron (o contuvieron) al menos una."
+              kpi={kpis.pct_clientes_promesa_cumplida}
+              meses={meses}
+              note={kpis.clientes_promesa_cumplida?.valores[0] != null ? `${fInt(kpis.clientes_promesa_cumplida.valores[0])} clientes.` : ""}
+            />
+            <KpiCard
               label="% incumplidos"
               help="De los compromisos generados, cuántos vencieron sin pago."
               kpi={kpis.pct_incumplidos}
@@ -806,7 +961,7 @@ export default function KpiOperacionalPage() {
               <div>
                 <h2 id="kpo-detail-title" className="kpo-section-title">Detalle por {tramoLabel.toLowerCase()}</h2>
                 <p className="kpo-section-desc">
-                  {monthName(actual) && `${monthName(actual)[0].toUpperCase()}${monthName(actual).slice(1)} al ${cutLabel(meses[0]?.corte)}`}, comparado con {prevRef}.
+                  {monthName(actual) && `${monthName(actual)[0].toUpperCase()}${monthName(actual).slice(1)}${datosAl ? ` (${datosAl})` : ""}`}, comparado con {prevRef}.
                 </p>
               </div>
             </div>
@@ -819,6 +974,7 @@ export default function KpiOperacionalPage() {
                       <th>Casos</th>
                       <th>Saldo asignado</th>
                       <th>Pagos</th>
+                      {pagosAlCol && <th>Pagos al</th>}
                       <th>Pagos vs {monthShort(anterior || actual).toLowerCase()}</th>
                       <th>% recuperación</th>
                       <th>Recup. vs {monthShort(anterior || actual).toLowerCase()}</th>
@@ -846,6 +1002,7 @@ export default function KpiOperacionalPage() {
                           <td>{fInt(cur.casos)}</td>
                           <td>{fMM(cur.saldo)}</td>
                           <td>{fMM(cur.pagos)}</td>
+                          {pagosAlCol && <td>{data.datos_al?.[s.mandante]?.pagos ? cutLabel(data.datos_al[s.mandante].pagos) : "—"}</td>}
                           <td className={`is-${tP.calidad}`} title={prev.pagos_cierre != null ? `Cierre de ${prevMonth}: ${fMM(prev.pagos_cierre)}` : undefined}>
                             {tP.dir !== "none" && <span aria-hidden="true">{ARROW[tP.dir]} </span>}
                             {fDelta(dPagos.delta, "pct")}

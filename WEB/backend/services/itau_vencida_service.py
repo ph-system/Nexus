@@ -145,10 +145,11 @@ def _filtros_calculo(periodo: str) -> list[dict]:
     return _load_filtros_medibles(periodo) or filtros_fijos()
 
 
-def _medibles_sql(filtros: list[dict]) -> tuple[str, list]:
+def _medibles_sql(filtros: list[dict], alias: str = "b") -> tuple[str, list]:
     """Solo es medible lo configurado: en cada columna con valores, el caso debe tener uno de ellos
     (columnas con AND). Una columna sin valores no restringe. Sin filtros no hay casos medibles
-    (la productividad usa _filtros_calculo, que nunca llega vacio)."""
+    (la productividad usa _filtros_calculo, que nunca llega vacio).
+    alias: alias de dbo.contencion_itau_vencida en la consulta (se interpola: solo valores fijos del codigo)."""
     if not filtros:
         return "AND 1 = 0", []
     clauses: list[str] = []
@@ -156,9 +157,29 @@ def _medibles_sql(filtros: list[dict]) -> tuple[str, list]:
     for columna in COLUMNAS_MEDIBLES:
         valores = [f["valor"].upper() for f in filtros if f["columna"] == columna]
         if valores:
-            clauses.append(f"AND ISNULL(UPPER(LTRIM(RTRIM(b.[{columna}]))), '') IN ({', '.join('?' for _ in valores)})")
+            clauses.append(f"AND ISNULL(UPPER(LTRIM(RTRIM({alias}.[{columna}]))), '') IN ({', '.join('?' for _ in valores)})")
             params.extend(valores)
     return "\n      ".join(clauses), params
+
+
+# Filtro Medible de Contactabilidad y KPI Operacional: Hipotecario (GLOSA_TIPO_CARTERA 'VIVIENDA') se mide solo en
+# las fases 4 a 6 (no tiene meta en la 7); el resto usa las fases fijas 4 a 7.
+FASES_MEDIBLES_HIPOTECARIO = (4, 5, 6)
+
+
+def condicion_medible(periodo: str, alias: str = "b") -> tuple[str, list]:
+    """Condicion SQL (sin AND inicial) que es verdadera cuando la operacion de la contencion es medible en el mes:
+    la regla de la productividad y, en Hipotecario, solo las fases FASES_MEDIBLES_HIPOTECARIO.
+    Para usar en CASE WHEN ... o en un WHERE."""
+    sql, params = _medibles_sql(_filtros_calculo(periodo[:7]), alias)
+    fases = ", ".join(str(int(f)) for f in FASES_MEDIBLES_HIPOTECARIO)
+    glosa = f"ISNULL(UPPER(LTRIM(RTRIM({alias}.GLOSA_TIPO_CARTERA))), '')"
+    # Solo Consumo y Vivienda (Hipotecario), los productos con meta: Comercial u otra glosa no es medible.
+    productos = (
+        f"AND {glosa} IN ('CONSUMO', 'VIVIENDA')"
+        f" AND ({glosa} <> 'VIVIENDA' OR TRY_CAST({alias}.FASE_PROY_MAX AS int) IN ({fases}))"
+    )
+    return f"(1 = 1 {sql} {productos})", params
 
 
 def _base_cte(periodo: str, fecha_carga: str, filtros: list[dict]) -> tuple[str, list]:

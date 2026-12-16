@@ -1,16 +1,23 @@
+"""Contactabilidad Itau Vencida.
+
+Las consultas de la pagina leen la foto de la contencion (contactabilidad_foto.py): tablas chicas con lo que no
+depende de los filtros (gestiones del CRM y promesas por RUT) ya calculado. Aqui solo se filtra y se agrega.
+"""
 from __future__ import annotations
 
 from copy import deepcopy
 from datetime import date, datetime
 from functools import lru_cache
+import json
 import logging
-from threading import Lock
 from time import monotonic
 from typing import Any
 
 import cache
+import contactabilidad_foto as foto
 from database import run_query, run_query_sets
 from feriados_chile import dias_habiles_al_cierre
+from services.itau_vencida_service import condicion_medible
 
 
 logger = logging.getLogger(__name__)
@@ -49,18 +56,28 @@ EXPORT_HEADERS = [
     "CONTENCION",
     "FECHA PROMESA",
     "PROMESA CUMPLIDA",
+    "MEDIBLE",
 ]
 EXPORT_MAX_ROWS = 200000
-FILTER_CACHE_TTL_SECONDS = 300
-_filter_cache: dict[str, tuple[float, dict]] = {}
-_filter_cache_lock = Lock()
+# Filtro de la pagina -> columna de dbo.ctb_iv_operacion.
+FILTER_COLUMNS = {
+    "segmento": "segmento",
+    "canal": "canal",
+    "fase_cliente": "fase_cliente",
+    "glosa_tipo_cartera": "glosa_tipo_cartera",
+    "producto": "producto",
+    "tipo_campana": "tipo_campana",
+    "detalle_marca": "detalle_marca",
+}
+FILTER_KEYS = (*FILTER_COLUMNS, "estado_contencion", "medible", "estado_contacto")
+FOTO_OPERACION = "[dbo].[ctb_iv_operacion]"
+FOTO_CLIENTE = "[dbo].[ctb_iv_cliente]"
+FOTO_DIA = "[dbo].[ctb_iv_cliente_dia]"
 
 
 @cache.al_limpiar
-def _olvidar_filtros() -> None:
-    """Al cambiar los datos (cache.clear) se olvidan los filtros y las columnas leidas."""
-    with _filter_cache_lock:
-        _filter_cache.clear()
+def _olvidar_columnas() -> None:
+    """Al cambiar los datos (cache.clear) se olvidan las columnas leidas."""
     _columns.cache_clear()
 
 
@@ -85,12 +102,17 @@ class PeriodoSinContencion(Exception):
 
 def _periodos_disponibles() -> list[str]:
     """Períodos YYYY-MM con al menos una carga de contención, del más reciente al más antiguo."""
-    rows = run_query(
-        "SELECT DISTINCT CONVERT(char(7), [fecha_carga], 126) AS periodo "
-        "FROM [dbo].[contencion_itau_vencida] "
-        "WHERE [fecha_carga] IS NOT NULL ORDER BY periodo DESC"
-    )
-    return [_text(row.get("periodo")) for row in rows if _text(row.get("periodo"))]
+
+    def cargar() -> list[str]:
+        rows = run_query(
+            "SELECT DISTINCT CONVERT(char(7), fecha, 126) AS periodo "
+            "FROM (SELECT DISTINCT [fecha_carga] AS fecha FROM [dbo].[contencion_itau_vencida] "
+            "      WHERE [fecha_carga] IS NOT NULL) f "
+            "ORDER BY periodo DESC"
+        )
+        return [_text(row.get("periodo")) for row in rows if _text(row.get("periodo"))]
+
+    return list(cache.cached(("contactabilidad_itau_vencida", "periodos"), cargar))
 
 
 def _parse_period(value: Any) -> str:
@@ -117,21 +139,19 @@ def _period_bounds(period: str) -> tuple[date, date]:
     return start, end
 
 
-def _resolve_contencion_date(period: str) -> str:
-    """Última FECHA_CARGA de contención dentro del período. Nunca cae a otro período."""
-    start, end = _period_bounds(period)
-    rows = run_query(
-        "SELECT CONVERT(char(10), MAX([fecha_carga]), 126) AS fecha "
-        "FROM [dbo].[contencion_itau_vencida] "
-        "WHERE [fecha_carga] >= ? AND [fecha_carga] < ?",
-        (start.isoformat(), end.isoformat()),
-    )
-    fecha = _text(rows[0].get("fecha") if rows else "")
-    if not fecha:
+def _foto(period: str) -> dict:
+    """Foto al dia del período (la construye si falta o cambió la contención). Nunca cae a otro período."""
+    control = foto.asegurar(period)
+    if not control:
         raise PeriodoSinContencion(
             f"No existe información de contención para el período {period}."
         )
-    return fecha
+    return control
+
+
+def _resolve_contencion_date(period: str) -> str:
+    """Última FECHA_CARGA de contención dentro del período (la de su foto)."""
+    return _foto(period)["fecha_carga"]
 
 
 def _quote(identifier: str) -> str:
@@ -162,7 +182,7 @@ def _resolve(table_key: str, *names: str, required: bool = True) -> str | None:
         if name.lower() in columns:
             return columns[name.lower()]
     if required:
-        raise RuntimeError(f"No se encontrÃ³ columna {names} en {TABLES[table_key]}")
+        raise RuntimeError(f"No se encontró columna {names} en {TABLES[table_key]}")
     return None
 
 
@@ -175,13 +195,11 @@ def _in_filter(column_expr: str, values: list[str], params: list[Any]) -> str:
         return ""
     params.extend(values)
     marks = ",".join("?" for _ in values)
-    return (
-        f" AND UPPER(LTRIM(RTRIM(CONVERT(nvarchar(255), {column_expr})))) "
-        f"IN ({marks})"
-    )
+    return f" AND UPPER({column_expr}) IN ({marks})"
 
 
 def _resolved() -> dict[str, str | None]:
+    """Columnas de las tablas de origen (las usa contactabilidad_foto para construir la foto)."""
     return {
         "c_rut": _resolve("contencion", "RUT"),
         "c_operacion": _resolve("contencion", "OPER"),
@@ -210,247 +228,124 @@ def _resolved() -> dict[str, str | None]:
     }
 
 
-def _filter_sql_and_params(filters: dict, cols: dict[str, str | None]) -> tuple[str, list[Any]]:
-    params: list[Any] = [DEFAULT_GESTOR]
-    c = "c"
-    parts = [
-        f" AND {c}.{_quote(cols['c_gestor'])} = ?",
-        _in_filter(f"{c}.{_quote(cols['c_segmento'])}", _clean_list(filters.get("segmento")), params),
-        _in_filter(f"{c}.{_quote(cols['c_canal'])}", _clean_list(filters.get("canal")), params),
-        _in_filter(f"{c}.{_quote(cols['c_fase'])}", _clean_list(filters.get("fase_cliente")), params),
-    ]
-    glosa_values = _clean_list(filters.get("glosa_tipo_cartera"))
-    if glosa_values and cols.get("c_glosa_tipo_cartera"):
-        parts.append(
-            _in_filter(
-                f"{c}.{_quote(cols['c_glosa_tipo_cartera'])}", glosa_values, params
-            )
-        )
-    parts.extend([
-        _in_filter(f"{c}.{_quote(cols['c_producto'])}", _clean_list(filters.get("producto")), params),
-        _in_filter(f"{c}.{_quote(cols['c_campana'])}", _clean_list(filters.get("tipo_campana")), params),
-        _in_filter(f"{c}.{_quote(cols['c_marca'])}", _clean_list(filters.get("detalle_marca")), params),
-    ])
+def _medible_expr(period: str, alias: str = "c") -> tuple[str, list[Any]]:
+    """'SI'/'NO' por operacion de la contencion segun los medibles del mes (misma regla que la productividad)."""
+    condicion, params = condicion_medible(period, alias)
+    return f"CASE WHEN {condicion} THEN 'SI' ELSE 'NO' END", params
+
+
+def _filtros_normalizados(filters: dict, *excluir: str) -> dict[str, list[str]]:
+    """Solo los filtros de datos, limpios y ordenados: es la clave de la cache (sin paginación ni búsqueda)."""
+    salida = {}
+    for key in FILTER_KEYS:
+        if key in excluir:
+            continue
+        values = sorted(set(_clean_list(filters.get(key))))
+        if values:
+            salida[key] = values
+    return salida
+
+
+def _filter_sql_and_params(filters: dict, period: str) -> tuple[str, list[Any]]:
+    """WHERE sobre la foto de operaciones (alias o), empezando por el período."""
+    params: list[Any] = [period]
+    parts = [" WHERE o.[periodo] = ?"]
+    for key, column in FILTER_COLUMNS.items():
+        parts.append(_in_filter(f"o.{_quote(column)}", _clean_list(filters.get(key)), params))
     contencion_state = _clean_list(filters.get("estado_contencion"))
     if contencion_state:
         marks = ",".join("?" for _ in contencion_state)
-        parts.append(
-            f" AND CASE WHEN ISNULL(TRY_CAST({c}.{_quote(cols['c_contencion'])} AS float), 0) > 0 "
-            f"THEN 'SI' ELSE 'NO' END IN ({marks})"
-        )
+        parts.append(f" AND CASE WHEN o.[contuvo] = 1 THEN 'SI' ELSE 'NO' END IN ({marks})")
         params.extend(contencion_state)
+    medible = [v.upper() for v in _clean_list(filters.get("medible")) if v.upper() in ("SI", "NO")]
+    if medible:
+        parts.append(f" AND o.[medible] IN ({','.join('?' for _ in medible)})")
+        params.extend(medible)
     return "".join(parts), params
 
 
-def _build_batch(filters: dict, include_detail: bool) -> tuple[str, list[Any], str, str, dict]:
-    cols = _resolved()
-    period = _parse_period(filters.get("periodo") or filters.get("fecha_proceso"))
-    process_date = _resolve_contencion_date(period)
-    start, end = _period_bounds(period)
-    filter_sql, params = _filter_sql_and_params(filters, cols)
-
-    c_rut = _value_expr("c", cols["c_rut"])
-    c_operation = _value_expr("c", cols["c_operacion"])
-    g_rut = _value_expr("g", cols["g_rut"])
-    g_operation = _value_expr("g", cols["g_operacion"])
-    p_rut = _value_expr("p", cols["p_rut"])
-    p_gestion = _value_expr("p", cols["p_fecha_gestion"])
-    p_compromiso = (
-        f"MAX({_value_expr('p', cols['p_fecha_compromiso'])})"
-        if cols["p_fecha_compromiso"]
-        else "CAST(NULL AS date)"
-    )
-    compromiso_not_null = (
-        f"AND {_value_expr('p', cols['p_fecha_compromiso'])} IS NOT NULL"
-        if cols["p_fecha_compromiso"]
-        else ""
-    )
-    contencion_flag = (
-        f"MAX(CASE WHEN ISNULL(TRY_CAST(c.{_quote(cols['c_contencion'])} AS float), 0) > 0 "
-        f"THEN 1 ELSE 0 END)"
-    )
-    search = _text(filters.get("search"))
-    page = max(1, int(filters.get("page") or 1))
-    page_size = min(500, max(1, int(filters.get("page_size") or 100)))
-    sort = SORT_COLUMNS.get(_text(filters.get("sort_by")), "rut")
-    direction = "DESC" if _text(filters.get("sort_direction")).upper() == "DESC" else "ASC"
-    order_by = f"[{sort}] {direction}" + (", [rut]" if sort != "rut" else "")
-
+def _clasificado_sql(filters: dict, period: str) -> tuple[str, list[Any]]:
+    """Crea #universo_cliente (clientes que pasan los filtros) y #clasificado (con el estado de contacto)."""
+    filter_sql, params = _filter_sql_and_params(filters, period)
+    params.append(period)
     contact_filter = _clean_list(filters.get("estado_contacto"))
     contact_sql = ""
     if contact_filter:
-        marks = ",".join("?" for _ in contact_filter)
-        contact_sql = f" AND estado_contacto IN ({marks})"
-
-    params.insert(0, process_date)
-    params.extend([CRM_CARTERA, start.isoformat(), end.isoformat()])
-    params.extend([CRM_CARTERA, start.isoformat(), end.isoformat()])
-    params.extend(contact_filter)
-
-    detail_sql = ""
-    if include_detail:
-        detail_where = ""
-        if search:
-            detail_where = " WHERE [rut] LIKE ? OR COALESCE([operacion], '') LIKE ?"
-            params.extend([f"%{search}%", f"%{search}%"])
-        params.extend([(page - 1) * page_size, page_size])
-        detail_sql = f"""
-        SELECT [rut], [operacion], [ultima_gestion], [tipo_gestion], [contuvo], [fecha_promesa],
-               [gestor], [cantidad_gestiones], [estado_contacto],
-               COUNT(*) OVER() AS total_rows
-        FROM #clasificado
-        {detail_where}
-        ORDER BY {order_by}
-        OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
-        """
-
+        contact_sql = f" WHERE estado_contacto IN ({','.join('?' for _ in contact_filter)})"
+        params.extend(contact_filter)
     sql = f"""
     SET NOCOUNT ON;
 
-    SELECT {c_rut} AS rut_contencion,
-           {c_operation} AS operacion,
-           {contencion_flag} AS tiene_contencion
-    INTO #contencion_filtrada
-    FROM {_table('contencion')} c
-    WHERE c.{_quote(cols['c_fecha'])} = ?
-      {filter_sql}
-    GROUP BY {c_rut}, {c_operation};
-
-    CREATE INDEX IX_tmp_contactabilidad_contencion_operacion
-        ON #contencion_filtrada(operacion);
-
-    SELECT rut_contencion AS rut,
-           rut_contencion,
-           MAX(operacion) AS operacion,
-           MAX(tiene_contencion) AS tiene_contencion
+    SELECT o.[rut],
+           MAX(o.[operacion]) AS operacion,
+           MAX(CAST(o.[contuvo] AS int)) AS tiene_contencion
     INTO #universo_cliente
-    FROM #contencion_filtrada
-    GROUP BY rut_contencion;
+    FROM {FOTO_OPERACION} o
+    {filter_sql}
+    GROUP BY o.[rut];
 
     CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_cliente_rut
         ON #universo_cliente(rut);
 
-    SELECT
-           {g_rut} AS rut_contencion,
-           {g_operation} AS operacion,
-           g.{_quote(cols['g_fecha'])} AS gestion_fecha,
-           UPPER(LTRIM(RTRIM(g.{_quote(cols['g_accion'])}))) AS accion,
-           UPPER(LTRIM(RTRIM(g.{_quote(cols['g_contacto'])}))) AS contacto
-    INTO #crm_base
-    FROM {_table('crm')} g
-    INNER JOIN #universo_cliente u ON u.rut_contencion = {g_rut}
-    WHERE g.{_quote(cols['g_cartera'])} = ?
-      AND g.{_quote(cols['g_fecha'])} >= ?
-      AND g.{_quote(cols['g_fecha'])} < ?
-      AND {g_rut} IS NOT NULL
-      AND CONVERT(nvarchar(255), {g_rut}) <> ''
-      ;
-
-    CREATE INDEX IX_tmp_contactabilidad_crm_rut_fecha
-        ON #crm_base(rut_contencion, gestion_fecha);
-
-    -- Gestión que representa al cliente: la de mejor contacto del período
-    -- (Titular > Tercero > resto), desempatando por la más reciente.
-    SELECT rut_contencion, accion, contacto
-    INTO #mejor_gestion
-    FROM (
-        SELECT rut_contencion,
-               accion,
-               contacto,
-               ROW_NUMBER() OVER (
-                   PARTITION BY rut_contencion
-                   ORDER BY CASE
-                              WHEN contacto = 'TITULAR' THEN 1
-                              WHEN contacto IN ('TERCERO', 'TERCEROS', 'CONTACTO TERCERO') THEN 2
-                              ELSE 3
-                            END,
-                            gestion_fecha DESC,
-                            accion,
-                            contacto
-               ) AS rn
-        FROM #crm_base
-    ) ranked
-    WHERE rn = 1;
-
-    CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_mejor_gestion
-        ON #mejor_gestion(rut_contencion);
-
-    SELECT {p_rut} AS rut_promesa,
-           MAX({p_gestion}) AS ultima_gestion_promesa,
-           {p_compromiso} AS ultima_fecha_compromiso
-    INTO #promesas
-    FROM {_table('promesas')} p
-    INNER JOIN #universo_cliente u
-            ON u.rut_contencion = TRY_CAST({p_rut} AS decimal(38, 0))
-    WHERE p.{_quote(cols['p_cartera'])} = ?
-      AND {p_gestion} >= ?
-      AND {p_gestion} < ?
-      {compromiso_not_null}
-    GROUP BY {p_rut};
-
-    CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_promesas_rut
-        ON #promesas(rut_promesa);
-
-    SELECT u.rut,
-           COUNT(crm.rut_contencion) AS total_eventos,
-           SUM(CASE WHEN crm.accion IN ('TELEFONICA', 'TERRENO') THEN 1 ELSE 0 END) AS total_call_terreno,
-           MAX(CASE WHEN crm.contacto = 'TITULAR' THEN 1 ELSE 0 END) AS tiene_titular,
-           MAX(CASE WHEN crm.contacto IN ('TERCERO', 'TERCEROS', 'CONTACTO TERCERO') THEN 1 ELSE 0 END) AS tiene_tercero,
-           MAX(CASE WHEN crm.accion IN ('TELEFONICA', 'TERRENO') THEN 1 ELSE 0 END) AS tiene_call_terreno,
-           MAX(CASE WHEN crm.accion NOT IN ('TELEFONICA', 'TERRENO') THEN 1 ELSE 0 END) AS tiene_otra,
-           MAX(crm.gestion_fecha) AS ultima_gestion
-    INTO #eventos_cliente
-    FROM #universo_cliente u
-    LEFT JOIN #crm_base crm ON crm.rut_contencion = u.rut_contencion
-    GROUP BY u.rut;
-
     SELECT u.rut,
            u.operacion,
            '{DEFAULT_GESTOR}' AS gestor,
-           e.total_eventos,
-           e.total_call_terreno,
-           e.tiene_titular,
-           e.tiene_tercero,
-           e.tiene_call_terreno,
-           e.tiene_otra,
-           e.ultima_gestion,
-           CASE WHEN pr.rut_promesa IS NOT NULL THEN 1 ELSE 0 END AS tiene_promesa,
-           CASE WHEN pr.rut_promesa IS NOT NULL AND u.tiene_contencion = 1
+           ISNULL(cl.total_eventos, 0) AS total_eventos,
+           ISNULL(cl.total_call_terreno, 0) AS total_call_terreno,
+           ISNULL(cl.tiene_titular, 0) AS tiene_titular,
+           ISNULL(cl.tiene_tercero, 0) AS tiene_tercero,
+           ISNULL(cl.tiene_call_terreno, 0) AS tiene_call_terreno,
+           ISNULL(cl.tiene_otra, 0) AS tiene_otra,
+           ISNULL(cl.total_call, 0) AS total_call,
+           ISNULL(cl.total_terreno, 0) AS total_terreno,
+           ISNULL(cl.tiene_call, 0) AS tiene_call,
+           ISNULL(cl.tiene_terreno, 0) AS tiene_terreno,
+           cl.ultima_gestion,
+           ISNULL(cl.tiene_promesa, 0) AS tiene_promesa,
+           CASE WHEN cl.tiene_promesa = 1 AND u.tiene_contencion = 1
                 THEN 1 ELSE 0 END AS promesa_cumplida,
-           pr.ultima_gestion_promesa,
-           pr.ultima_fecha_compromiso AS fecha_promesa,
-           mg.accion AS tipo_gestion,
+           cl.ultima_gestion_promesa,
+           cl.fecha_promesa,
+           cl.mg_accion AS tipo_gestion,
            CASE WHEN u.tiene_contencion = 1 THEN 'SI' ELSE 'NO' END AS contuvo,
-           e.tiene_titular AS es_titular,
-           CASE WHEN e.tiene_titular = 0 AND e.tiene_tercero = 1
+           ISNULL(cl.tiene_titular, 0) AS es_titular,
+           CASE WHEN ISNULL(cl.tiene_titular, 0) = 0 AND cl.tiene_tercero = 1
                 THEN 1 ELSE 0 END AS es_tercero,
-           CASE WHEN e.total_eventos > 0 AND e.tiene_titular = 0 AND e.tiene_tercero = 0
+           CASE WHEN cl.total_eventos > 0 AND cl.tiene_titular = 0 AND cl.tiene_tercero = 0
                 THEN 1 ELSE 0 END AS es_sin_contacto,
-           CASE WHEN e.total_eventos = 0 THEN 1 ELSE 0 END AS es_sin_gestion,
+           CASE WHEN ISNULL(cl.total_eventos, 0) = 0 THEN 1 ELSE 0 END AS es_sin_gestion,
            CASE
-             WHEN e.tiene_titular = 1 THEN 'Contacto Titular'
-             WHEN e.tiene_tercero = 1 THEN 'Contacto Tercero'
-             WHEN e.total_eventos > 0 THEN 'Sin Contacto'
+             WHEN cl.tiene_titular = 1 THEN 'Contacto Titular'
+             WHEN cl.tiene_tercero = 1 THEN 'Contacto Tercero'
+             WHEN cl.total_eventos > 0 THEN 'Sin Contacto'
              ELSE 'Sin Gestión'
            END AS estado_contacto,
-           e.total_call_terreno AS cantidad_gestiones
+           ISNULL(cl.total_eventos, 0) AS cantidad_gestiones
     INTO #clasificado_base
     FROM #universo_cliente u
-    INNER JOIN #eventos_cliente e ON e.rut = u.rut
-    LEFT JOIN #promesas pr ON pr.rut_promesa = u.rut_contencion
-    LEFT JOIN #mejor_gestion mg ON mg.rut_contencion = u.rut_contencion;
+    LEFT JOIN {FOTO_CLIENTE} cl ON cl.[periodo] = ? AND cl.[rut] = u.rut;
 
     SELECT *
     INTO #clasificado
     FROM #clasificado_base
-    WHERE 1 = 1
-      {contact_sql};
+    {contact_sql};
 
     CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_clasificado_rut
         ON #clasificado(rut);
+    """
+    return sql, params
 
+
+def _indicadores(period: str, version: str, filtros: dict) -> dict:
+    """Resumen, estado de contacto, tubo y evolución diaria del mes: no dependen de la página del detalle."""
+
+    def calcular() -> dict:
+        sql, params = _clasificado_sql(filtros, period)
+        params.append(period)
+        sql += f"""
     SELECT COUNT(*) AS total_clientes,
-           COALESCE(SUM(total_call_terreno), 0) AS total_gestiones,
+           -- Todas las gestiones del CRM (como el KPI Operacional); call y terreno van aparte.
+           COALESCE(SUM(total_eventos), 0) AS total_gestiones,
            COALESCE(SUM(CASE WHEN total_eventos > 0 THEN 1 ELSE 0 END), 0) AS clientes_gestionados,
            COALESCE(SUM(es_titular), 0) AS contacto_titular,
            COALESCE(SUM(es_tercero), 0) AS contacto_tercero,
@@ -458,13 +353,18 @@ def _build_batch(filters: dict, include_detail: bool) -> tuple[str, list[Any], s
            COALESCE(SUM(tiene_call_terreno), 0) AS clientes_call_terreno,
            COALESCE(SUM(es_sin_gestion), 0) AS sin_gestion,
            COALESCE(SUM(tiene_promesa), 0) AS casos_promesa,
-           COALESCE(SUM(promesa_cumplida), 0) AS promesas_cumplidas
+           COALESCE(SUM(promesa_cumplida), 0) AS promesas_cumplidas,
+           COALESCE(SUM(total_call), 0) AS gestiones_call,
+           COALESCE(SUM(total_terreno), 0) AS gestiones_terreno,
+           COALESCE(SUM(tiene_call), 0) AS clientes_call,
+           COALESCE(SUM(tiene_terreno), 0) AS clientes_terreno
     INTO #resumen
     FROM #clasificado;
 
     SELECT total_clientes, total_gestiones, clientes_gestionados, contacto_titular,
            contacto_tercero, sin_contacto, clientes_call_terreno, sin_gestion,
-           casos_promesa, promesas_cumplidas
+           casos_promesa, promesas_cumplidas,
+           gestiones_call, gestiones_terreno, clientes_call, clientes_terreno
     FROM #resumen;
 
     SELECT '{DEFAULT_GESTOR}' AS gestor, estado, clientes,
@@ -493,31 +393,77 @@ def _build_batch(filters: dict, include_detail: bool) -> tuple[str, list[Any], s
            CASE WHEN casos_promesa = 0 THEN 0 ELSE CAST(promesas_cumplidas AS decimal(18,6)) / casos_promesa END AS porcentaje_promesa_cumplida
     FROM #resumen;
 
-    SELECT CONVERT(char(10), gestion_fecha, 126) AS fecha,
-           COUNT(*) AS total_gestiones,
-           COUNT(DISTINCT CASE WHEN accion IN ('TELEFONICA', 'TERRENO') THEN rut_contencion END) AS clientes_gestionados,
-           COUNT(DISTINCT CASE WHEN contacto = 'TITULAR' THEN rut_contencion END) AS contacto_titular
-    FROM #crm_base
-    GROUP BY CONVERT(char(10), gestion_fecha, 126)
+    -- Gestiones por día de los clientes del universo (sin el filtro de estado de contacto).
+    SELECT CONVERT(char(10), d.[fecha], 126) AS fecha,
+           SUM(d.[gestiones]) AS total_gestiones,
+           SUM(d.[call_terreno]) AS clientes_gestionados,
+           SUM(d.[titular]) AS contacto_titular
+    FROM {FOTO_DIA} d
+    INNER JOIN #universo_cliente u ON u.rut = d.[rut]
+    WHERE d.[periodo] = ?
+    GROUP BY d.[fecha]
     ORDER BY fecha;
-
-    {detail_sql}
     """
-    return sql, params, period, process_date, {"page": page, "page_size": page_size}
+        started = monotonic()
+        result_sets = run_query_sets(sql, tuple(params))
+        logger.info(
+            "Contactabilidad Itaú Vencida procesada: periodo=%s foto=%s tiempo=%.3fs",
+            period, version, monotonic() - started,
+        )
+        return {
+            "resumen": result_sets[0][0] if result_sets and result_sets[0] else {},
+            "estado": result_sets[1] if len(result_sets) > 1 else [],
+            "tubo": result_sets[2] if len(result_sets) > 2 else [],
+            "evolucion": result_sets[3] if len(result_sets) > 3 else [],
+        }
+
+    key = ("contactabilidad_itau_vencida", "indicadores", period, version, json.dumps(filtros, sort_keys=True))
+    return deepcopy(cache.cached(key, calcular))
 
 
-def _execute_dashboard(filters: dict, include_detail: bool = True) -> tuple[str, str, list[list[dict]], dict]:
-    sql, params, period, process_date, pagination = _build_batch(filters, include_detail)
-    started = monotonic()
-    result_sets = run_query_sets(sql, tuple(params))
-    logger.info(
-        "Contactabilidad Itaú Vencida procesada: periodo=%s contencion=%s detalle=%s tiempo=%.3fs",
-        period,
-        process_date,
-        include_detail,
-        monotonic() - started,
+def _paginacion(filters: dict) -> dict:
+    sort = SORT_COLUMNS.get(_text(filters.get("sort_by")), "rut")
+    return {
+        "search": _text(filters.get("search")),
+        "page": max(1, int(filters.get("page") or 1)),
+        "page_size": min(500, max(1, int(filters.get("page_size") or 100))),
+        "sort": sort,
+        "direction": "DESC" if _text(filters.get("sort_direction")).upper() == "DESC" else "ASC",
+    }
+
+
+def _detalle_rows(period: str, version: str, filtros: dict, pag: dict) -> tuple[list[dict], int]:
+    """Página del detalle por cliente."""
+
+    def calcular() -> tuple[list[dict], int]:
+        sql, params = _clasificado_sql(filtros, period)
+        where = ""
+        if pag["search"]:
+            where = " WHERE CONVERT(nvarchar(255), [rut]) LIKE ? OR COALESCE([operacion], '') LIKE ?"
+            params.extend([f"%{pag['search']}%", f"%{pag['search']}%"])
+        params.extend([(pag["page"] - 1) * pag["page_size"], pag["page_size"]])
+        order_by = f"[{pag['sort']}] {pag['direction']}" + (", [rut]" if pag["sort"] != "rut" else "")
+        sql += f"""
+    SELECT [rut], [operacion], [ultima_gestion], [tipo_gestion], [contuvo], [fecha_promesa],
+           [gestor], [cantidad_gestiones], [estado_contacto],
+           COUNT(*) OVER() AS total_rows
+    FROM #clasificado
+    {where}
+    ORDER BY {order_by}
+    OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;
+    """
+        result_sets = run_query_sets(sql, tuple(params))
+        rows = result_sets[-1] if result_sets else []
+        total = int(rows[0].get("total_rows") or 0) if rows else 0
+        for row in rows:
+            row.pop("total_rows", None)
+        return rows, total
+
+    key = (
+        "contactabilidad_itau_vencida", "detalle", period, version,
+        json.dumps(filtros, sort_keys=True), json.dumps(pag, sort_keys=True),
     )
-    return period, process_date, result_sets, pagination
+    return deepcopy(cache.cached(key, calcular))
 
 
 def _summary_response(row: dict, period: str, process_date: str) -> dict:
@@ -530,6 +476,10 @@ def _summary_response(row: dict, period: str, process_date: str) -> dict:
     sin_gestion = int(row.get("sin_gestion") or 0)
     promesas = int(row.get("casos_promesa") or 0)
     cumplidas = int(row.get("promesas_cumplidas") or 0)
+    gestiones_call = int(row.get("gestiones_call") or 0)
+    gestiones_terreno = int(row.get("gestiones_terreno") or 0)
+    clientes_call = int(row.get("clientes_call") or 0)
+    clientes_terreno = int(row.get("clientes_terreno") or 0)
     return {
         "periodo": period,
         "fecha_contencion": process_date,
@@ -552,34 +502,39 @@ def _summary_response(row: dict, period: str, process_date: str) -> dict:
         "porcentaje_promesa": _safe_div(promesas, total),
         "promesas_cumplidas": cumplidas,
         "porcentaje_promesa_cumplida": _safe_div(cumplidas, promesas),
+        # Call (TELEFONICA) y Terreno por separado; total_gestiones son todas (discador, SMS, mail, etc. incluidos).
+        "gestiones_call": gestiones_call,
+        "gestiones_terreno": gestiones_terreno,
+        "clientes_call": clientes_call,
+        "clientes_terreno": clientes_terreno,
+        "porcentaje_clientes_call": _safe_div(clientes_call, total),
+        "porcentaje_clientes_terreno": _safe_div(clientes_terreno, total),
+        "recurrencia_call": _safe_div(gestiones_call, total),
+        "recurrencia_terreno": _safe_div(gestiones_terreno, total),
     }
 
 
-def _dashboard_response(filters: dict, include_detail: bool = True) -> dict:
-    period, process_date, result_sets, pagination = _execute_dashboard(filters, include_detail)
-    summary = _summary_response(
-        result_sets[0][0] if result_sets and result_sets[0] else {}, period, process_date
-    )
-    state_rows = result_sets[1] if len(result_sets) > 1 else []
-    tube_rows = result_sets[2] if len(result_sets) > 2 else []
-    evolution_rows = result_sets[3] if len(result_sets) > 3 else []
+def _dashboard_response(filters: dict, include_detail: bool = True, include_evolucion: bool = True) -> dict:
+    period = _parse_period(filters.get("periodo") or filters.get("fecha_proceso"))
+    control = _foto(period)
+    process_date, version = control["fecha_carga"], control["construida_en"]
+    filtros = _filtros_normalizados(filters)
+    datos = _indicadores(period, version, filtros)
+
+    summary = _summary_response(datos["resumen"], period, process_date)
     total = summary["total_clientes"]
-    for row in evolution_rows:
+    for row in datos["evolucion"]:
         managed = int(row.get("clientes_gestionados") or 0)
         row["porcentaje_gestionado"] = _safe_div(managed, total)
-        row["porcentaje_contacto_titular"] = _safe_div(
-            int(row.get("contacto_titular") or 0), managed
-        )
+        row["porcentaje_contacto_titular"] = _safe_div(int(row.get("contacto_titular") or 0), managed)
 
-    detail_rows = result_sets[4] if include_detail and len(result_sets) > 4 else []
-    detail_total = int(detail_rows[0].get("total_rows") or 0) if detail_rows else 0
-    for row in detail_rows:
-        row.pop("total_rows", None)
+    pag = _paginacion(filters)
+    detail_rows, detail_total = _detalle_rows(period, version, filtros, pag) if include_detail else ([], 0)
     detalle = {
         "rows": detail_rows,
         "items": detail_rows,
-        "page": pagination["page"],
-        "page_size": pagination["page_size"],
+        "page": pag["page"],
+        "page_size": pag["page_size"],
         "total": detail_total,
         "periodo": period,
         "fecha_contencion": process_date,
@@ -589,10 +544,10 @@ def _dashboard_response(filters: dict, include_detail: bool = True) -> dict:
         "periodo": period,
         "fecha_contencion": process_date,
         "resumen": summary,
-        "estado": {"rows": state_rows, "total_clientes": total},
-        "estado_contacto": {"rows": state_rows, "total_clientes": total},
-        "tubo": {"rows": tube_rows},
-        "evolucion": get_evolucion_comparativa(filters),
+        "estado": {"rows": datos["estado"], "total_clientes": total},
+        "estado_contacto": {"rows": datos["estado"], "total_clientes": total},
+        "tubo": {"rows": datos["tubo"]},
+        "evolucion": get_evolucion_comparativa(filters) if include_evolucion else None,
         "detalle": detalle,
     }
 
@@ -602,15 +557,15 @@ def get_dashboard(filters: dict) -> dict:
 
 
 def get_resumen(filters: dict) -> dict:
-    return _dashboard_response(filters, include_detail=False)["resumen"]
+    return _dashboard_response(filters, include_detail=False, include_evolucion=False)["resumen"]
 
 
 def get_estado_contacto(filters: dict) -> dict:
-    return _dashboard_response(filters, include_detail=False)["estado"]
+    return _dashboard_response(filters, include_detail=False, include_evolucion=False)["estado"]
 
 
 def get_tubo(filters: dict) -> dict:
-    return _dashboard_response(filters, include_detail=False)["tubo"]
+    return _dashboard_response(filters, include_detail=False, include_evolucion=False)["tubo"]
 
 
 def get_evolucion(filters: dict) -> dict:
@@ -618,7 +573,7 @@ def get_evolucion(filters: dict) -> dict:
 
 
 def get_detalle(filters: dict) -> dict:
-    return _dashboard_response(filters, include_detail=True)["detalle"]
+    return _dashboard_response(filters, include_detail=True, include_evolucion=False)["detalle"]
 
 
 def _previous_period(period: str) -> str:
@@ -644,48 +599,32 @@ def _calendario_habiles(period: str) -> dict[str, int]:
     return dias_habiles_al_cierre(start, end)
 
 
-def _serie_titular_diaria(filters: dict, period: str) -> dict | None:
+def _serie_titular_diaria(filtros: dict, period: str, control: dict | None) -> dict | None:
     """Universo y contacto titular por día del período. None si el mes no tiene contención."""
-    try:
-        process_date = _resolve_contencion_date(period)
-    except PeriodoSinContencion:
+    if not control:
         return None
-
-    cols = _resolved()
-    start, end = _period_bounds(period)
-    filter_sql, params = _filter_sql_and_params(filters, cols)
-    c_rut = _value_expr("c", cols["c_rut"])
-    g_rut = _value_expr("g", cols["g_rut"])
-
-    params.insert(0, process_date)
-    params.extend([CRM_CARTERA, start.isoformat(), end.isoformat()])
-
+    filter_sql, params = _filter_sql_and_params(filtros, period)
+    params.append(period)
     sql = f"""
     SET NOCOUNT ON;
 
-    SELECT {c_rut} AS rut
+    SELECT DISTINCT o.[rut]
     INTO #universo_periodo
-    FROM {_table('contencion')} c
-    WHERE c.{_quote(cols['c_fecha'])} = ?
-      {filter_sql}
-    GROUP BY {c_rut};
+    FROM {FOTO_OPERACION} o
+    {filter_sql};
 
     CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_evol_rut
         ON #universo_periodo(rut);
 
     SELECT COUNT(*) AS total_casos FROM #universo_periodo;
 
-    -- COUNT(DISTINCT rut) por fecha: un RUT cuenta una sola vez por día,
-    -- aunque tenga varias gestiones TITULAR ese mismo día.
-    SELECT CONVERT(char(10), g.{_quote(cols['g_fecha'])}, 126) AS fecha,
-           COUNT(DISTINCT {g_rut}) AS casos_titular
-    FROM {_table('crm')} g
-    INNER JOIN #universo_periodo u ON u.rut = {g_rut}
-    WHERE g.{_quote(cols['g_cartera'])} = ?
-      AND g.{_quote(cols['g_fecha'])} >= ?
-      AND g.{_quote(cols['g_fecha'])} < ?
-      AND UPPER(LTRIM(RTRIM(g.{_quote(cols['g_contacto'])}))) = 'TITULAR'
-    GROUP BY CONVERT(char(10), g.{_quote(cols['g_fecha'])}, 126)
+    -- Un RUT cuenta una sola vez por día, aunque tenga varias gestiones TITULAR ese mismo día.
+    SELECT CONVERT(char(10), d.[fecha], 126) AS fecha,
+           SUM(d.[titular]) AS casos_titular
+    FROM {FOTO_DIA} d
+    INNER JOIN #universo_periodo u ON u.rut = d.[rut]
+    WHERE d.[periodo] = ? AND d.[titular] = 1
+    GROUP BY d.[fecha]
     ORDER BY fecha;
     """
     result_sets = run_query_sets(sql, tuple(params))
@@ -697,7 +636,7 @@ def _serie_titular_diaria(filters: dict, period: str) -> dict | None:
     return {
         "periodo": period,
         "etiqueta": _period_title(period),
-        "fecha_contencion": process_date,
+        "fecha_contencion": control["fecha_carga"],
         "total_casos": total,
         "por_fecha": por_fecha,
     }
@@ -707,12 +646,20 @@ def get_evolucion_comparativa(filters: dict) -> dict:
     """% Contacto Titular DIARIO del período contra el mes anterior, alineados por
     días hábiles al cierre. Cada mes usa su propia contención como denominador."""
     period = _parse_period(filters.get("periodo") or filters.get("fecha_proceso"))
-    actual = _serie_titular_diaria(filters, period)
-    if actual is None:
-        raise PeriodoSinContencion(
-            f"No existe información de contención para el período {period}."
-        )
-    anterior = _serie_titular_diaria(filters, _previous_period(period))
+    control_actual = _foto(period)
+    previo = _previous_period(period)
+    control_anterior = foto.asegurar(previo)
+    # El estado de contacto no afecta la serie: no entra en la clave.
+    filtros = _filtros_normalizados(filters, "estado_contacto")
+    key = (
+        "contactabilidad_itau_vencida", "series", period,
+        control_actual["construida_en"], (control_anterior or {}).get("construida_en"),
+        json.dumps(filtros, sort_keys=True),
+    )
+    actual, anterior = deepcopy(cache.cached(key, lambda: (
+        _serie_titular_diaria(filtros, period, control_actual),
+        _serie_titular_diaria(filtros, previo, control_anterior),
+    )))
 
     hoy = date.today().isoformat()
 
@@ -721,9 +668,9 @@ def get_evolucion_comparativa(filters: dict) -> dict:
             return {}
         salida: dict[int, dict] = {}
         for fecha, dias in _calendario_habiles(serie["periodo"]).items():
-            # Un día que todavía no ocurre no genera punto; uno que ya pasó sin
-            # contacto titular vale 0%.
-            if fecha > hoy:
+            # Las gestiones llegan hasta la fecha de la contención: un día posterior (o que
+            # todavía no ocurre) no genera punto; uno anterior sin contacto titular vale 0%.
+            if fecha > hoy or fecha > serie["fecha_contencion"]:
                 continue
             casos = serie["por_fecha"].get(fecha, 0)
             salida[dias] = {
@@ -762,140 +709,33 @@ def get_evolucion_comparativa(filters: dict) -> dict:
     }
 
 
-def _max_text(alias: str, column: str | None) -> str:
-    return f"MAX({alias}.{_quote(column)})" if column else "CAST(NULL AS nvarchar(255))"
-
-
-def _build_export_batch(filters: dict) -> tuple[str, list[Any], str]:
+def get_detalle_export_rows(filters: dict) -> tuple[str, str, list[str], list[dict]]:
     """Detalle a grano operación para el Excel.
 
     El universo son TODAS las operaciones de la contención que pasan los filtros,
     la misma base que usan los indicadores del dashboard.
     """
-    cols = _resolved()
     period = _parse_period(filters.get("periodo") or filters.get("fecha_proceso"))
     process_date = _resolve_contencion_date(period)
-    start, end = _period_bounds(period)
-    filter_sql, params = _filter_sql_and_params(filters, cols)
-
-    c_rut = _value_expr("c", cols["c_rut"])
-    c_operation = _value_expr("c", cols["c_operacion"])
-    g_rut = _value_expr("g", cols["g_rut"])
-    p_rut = _value_expr("p", cols["p_rut"])
-    p_gestion = _value_expr("p", cols["p_fecha_gestion"])
-    p_compromiso = (
-        f"MAX({_value_expr('p', cols['p_fecha_compromiso'])})"
-        if cols["p_fecha_compromiso"]
-        else "CAST(NULL AS date)"
-    )
-    compromiso_not_null = (
-        f"AND {_value_expr('p', cols['p_fecha_compromiso'])} IS NOT NULL"
-        if cols["p_fecha_compromiso"]
-        else ""
-    )
-
-    contact_filter = _clean_list(filters.get("estado_contacto"))
-
-    params.insert(0, process_date)
-    params.extend([CRM_CARTERA, start.isoformat(), end.isoformat()])
-    params.extend([CRM_CARTERA, start.isoformat(), end.isoformat()])
+    filter_sql, params = _filter_sql_and_params(filters, period)
 
     # El filtro y la búsqueda se aplican sobre el cliente ya clasificado, igual que en
     # el dashboard, para que la descarga traiga exactamente lo que muestra la pantalla.
     conditions = []
+    contact_filter = _clean_list(filters.get("estado_contacto"))
     if contact_filter:
-        marks = ",".join("?" for _ in contact_filter)
-        conditions.append(f"estado_contacto IN ({marks})")
+        conditions.append(f"estado_contacto IN ({','.join('?' for _ in contact_filter)})")
         params.extend(contact_filter)
-
     search = _text(filters.get("search"))
     if search:
         conditions.append(
             "(CONVERT(nvarchar(255), rut_contencion) LIKE ? OR COALESCE(operacion, '') LIKE ?)"
         )
         params.extend([f"%{search}%", f"%{search}%"])
-
     search_sql = (" WHERE " + " AND ".join(conditions)) if conditions else ""
 
     sql = f"""
     SET NOCOUNT ON;
-
-    SELECT {c_rut} AS rut_contencion,
-           {c_operation} AS operacion,
-           {_max_text('c', cols['c_dv'])} AS dv,
-           {_max_text('c', cols['c_nombre'])} AS nombre,
-           {_max_text('c', cols['c_glosa_tipo_cartera'])} AS glosa_tipo_cartera,
-           {_max_text('c', cols['c_producto'])} AS producto,
-           {_max_text('c', cols['c_canal'])} AS canal,
-           {_max_text('c', cols['c_segmento'])} AS segmento,
-           {_max_text('c', cols['c_marca'])} AS detalle_marca,
-           {_max_text('c', cols['c_campana'])} AS campana,
-           MAX(TRY_CAST(c.{_quote(cols['c_contencion'])} AS float)) AS contencion
-    INTO #contencion_export
-    FROM {_table('contencion')} c
-    WHERE c.{_quote(cols['c_fecha'])} = ?
-      {filter_sql}
-    GROUP BY {c_rut}, {c_operation};
-
-    CREATE INDEX IX_tmp_contactabilidad_export_rut
-        ON #contencion_export(rut_contencion);
-
-    SELECT DISTINCT rut_contencion
-    INTO #universo_rut
-    FROM #contencion_export;
-
-    SELECT {g_rut} AS rut_contencion,
-           g.{_quote(cols['g_fecha'])} AS gestion_fecha,
-           UPPER(LTRIM(RTRIM(g.{_quote(cols['g_accion'])}))) AS accion,
-           UPPER(LTRIM(RTRIM(g.{_quote(cols['g_contacto'])}))) AS contacto
-    INTO #crm_base
-    FROM {_table('crm')} g
-    INNER JOIN #universo_rut u ON u.rut_contencion = {g_rut}
-    WHERE g.{_quote(cols['g_cartera'])} = ?
-      AND g.{_quote(cols['g_fecha'])} >= ?
-      AND g.{_quote(cols['g_fecha'])} < ?
-      AND {g_rut} IS NOT NULL
-      AND CONVERT(nvarchar(255), {g_rut}) <> '';
-
-    SELECT rut_contencion, gestion_fecha, accion, contacto
-    INTO #mejor_gestion
-    FROM (
-        SELECT rut_contencion,
-               gestion_fecha,
-               accion,
-               contacto,
-               ROW_NUMBER() OVER (
-                   PARTITION BY rut_contencion
-                   ORDER BY CASE
-                              WHEN contacto = 'TITULAR' THEN 1
-                              WHEN contacto IN ('TERCERO', 'TERCEROS', 'CONTACTO TERCERO') THEN 2
-                              ELSE 3
-                            END,
-                            gestion_fecha DESC,
-                            accion,
-                            contacto
-               ) AS rn
-        FROM #crm_base
-    ) ranked
-    WHERE rn = 1;
-
-    CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_export_gestion
-        ON #mejor_gestion(rut_contencion);
-
-    SELECT {p_rut} AS rut_promesa,
-           {p_compromiso} AS fecha_promesa
-    INTO #promesas_export
-    FROM {_table('promesas')} p
-    INNER JOIN #universo_rut u
-            ON u.rut_contencion = TRY_CAST({p_rut} AS decimal(38, 0))
-    WHERE p.{_quote(cols['p_cartera'])} = ?
-      AND {p_gestion} >= ?
-      AND {p_gestion} < ?
-      {compromiso_not_null}
-    GROUP BY {p_rut};
-
-    CREATE UNIQUE CLUSTERED INDEX IX_tmp_contactabilidad_export_promesas
-        ON #promesas_export(rut_promesa);
 
     SELECT TOP {EXPORT_MAX_ROWS}
            operacion AS [OP],
@@ -913,41 +753,36 @@ def _build_export_batch(filters: dict) -> tuple[str, list[Any], str]:
            contacto AS [GESTION],
            contencion AS [CONTENCION],
            fecha_promesa AS [FECHA PROMESA],
-           promesa_cumplida AS [PROMESA CUMPLIDA]
+           promesa_cumplida AS [PROMESA CUMPLIDA],
+           medible AS [MEDIBLE]
     FROM (
-        SELECT ce.operacion, ce.rut_contencion, ce.dv, ce.nombre, ce.glosa_tipo_cartera,
-               ce.producto, ce.canal, ce.segmento, ce.detalle_marca, ce.campana,
-               ce.contencion, mg.gestion_fecha, mg.accion, mg.contacto,
-               pe.fecha_promesa,
+        SELECT o.[operacion], o.[rut] AS rut_contencion, o.[dv], o.[nombre], o.[glosa_tipo_cartera],
+               o.[producto], o.[canal], o.[segmento], o.[detalle_marca], o.[tipo_campana] AS campana,
+               o.[contencion], o.[medible], cl.mg_fecha AS gestion_fecha, cl.mg_accion AS accion,
+               cl.mg_contacto AS contacto, cl.fecha_promesa,
                -- Misma regla que el dashboard: la contención se evalúa a nivel CLIENTE,
                -- así que basta una operación del RUT con saldo contenido mayor que cero.
                CASE
-                 WHEN pe.rut_promesa IS NULL THEN ''
-                 WHEN MAX(CASE WHEN ISNULL(ce.contencion, 0) > 0 THEN 1 ELSE 0 END)
-                        OVER (PARTITION BY ce.rut_contencion) = 1 THEN 'SI'
+                 WHEN ISNULL(cl.tiene_promesa, 0) = 0 THEN ''
+                 WHEN MAX(CASE WHEN ISNULL(o.[contencion], 0) > 0 THEN 1 ELSE 0 END)
+                        OVER (PARTITION BY o.[rut]) = 1 THEN 'SI'
                  ELSE 'NO'
                END AS promesa_cumplida,
                CASE
-                 WHEN mg.contacto = 'TITULAR' THEN 'Contacto Titular'
-                 WHEN mg.contacto IN ('TERCERO', 'TERCEROS', 'CONTACTO TERCERO') THEN 'Contacto Tercero'
-                 WHEN mg.rut_contencion IS NOT NULL THEN 'Sin Contacto'
+                 WHEN cl.mg_contacto = 'TITULAR' THEN 'Contacto Titular'
+                 WHEN cl.mg_contacto IN ('TERCERO', 'TERCEROS', 'CONTACTO TERCERO') THEN 'Contacto Tercero'
+                 WHEN cl.total_eventos > 0 THEN 'Sin Contacto'
                  ELSE 'Sin Gestión'
                END AS estado_contacto
-        FROM #contencion_export ce
-        LEFT JOIN #mejor_gestion mg ON mg.rut_contencion = ce.rut_contencion
-        LEFT JOIN #promesas_export pe ON pe.rut_promesa = ce.rut_contencion
+        FROM {FOTO_OPERACION} o
+        LEFT JOIN {FOTO_CLIENTE} cl ON cl.[periodo] = o.[periodo] AND cl.[rut] = o.[rut]
+        {filter_sql}
     ) detalle
     {search_sql}
     ORDER BY rut_contencion, operacion;
     """
-    return sql, params, period, process_date
-
-
-def get_detalle_export_rows(filters: dict) -> tuple[str, str, list[str], list[dict]]:
-    sql, params, period, process_date = _build_export_batch(filters)
     started = monotonic()
-    result_sets = run_query_sets(sql, tuple(params))
-    rows = result_sets[-1] if result_sets else []
+    rows = run_query(sql, tuple(params))
     logger.info(
         "Export Contactabilidad Itaú Vencida: periodo=%s contencion=%s filas=%s tiempo=%.3fs",
         period,
@@ -958,40 +793,39 @@ def get_detalle_export_rows(filters: dict) -> tuple[str, str, list[str], list[di
     return period, process_date, EXPORT_HEADERS, rows
 
 
+def get_filter_values(filters: dict | str | None = None) -> dict:
+    """Opciones de los filtros del período. Acepta el período como texto (así lo pide el precalentamiento)."""
+    source = {"periodo": filters} if isinstance(filters, str) else (filters or {})
+    period = _parse_period(source.get("periodo") or source.get("fecha_proceso"))
+    control = _foto(period)
+    key = ("contactabilidad_itau_vencida", "filtros", period, control["construida_en"])
+    return deepcopy(cache.cached(key, lambda: _filter_values_uncached(period, control["fecha_carga"])))
+
+
 def _filter_values_uncached(period: str, process_date: str) -> dict:
-    cols = _resolved()
-    statements = []
     value_columns = [
-        ("segmentos", cols["c_segmento"]),
-        ("canales", cols["c_canal"]),
-        ("fases_cliente", cols["c_fase"]),
-        ("sub_productos", cols["c_producto"]),
-        ("tipos_campana", cols["c_campana"]),
-        ("detalles_marca", cols["c_marca"]),
+        ("segmentos", "segmento"),
+        ("canales", "canal"),
+        ("fases_cliente", "fase_cliente"),
+        ("glosas_tipo_cartera", "glosa_tipo_cartera"),
+        ("sub_productos", "producto"),
+        ("tipos_campana", "tipo_campana"),
+        ("detalles_marca", "detalle_marca"),
     ]
-    if cols.get("c_glosa_tipo_cartera"):
-        value_columns.insert(3, ("glosas_tipo_cartera", cols["c_glosa_tipo_cartera"]))
-    for _, column in value_columns:
-        statements.append(
-            f"SELECT DISTINCT LTRIM(RTRIM(CONVERT(nvarchar(255), {_quote(column)}))) AS valor "
-            f"FROM {_table('contencion')} "
-            f"WHERE {_quote(cols['c_fecha'])} = ? AND {_quote(cols['c_gestor'])} = ? "
-            f"AND {_quote(column)} IS NOT NULL "
-            f"AND LTRIM(RTRIM(CONVERT(nvarchar(255), {_quote(column)}))) <> '' "
-            f"ORDER BY valor"
-        )
-    params: list[Any] = []
-    for _ in value_columns:
-        params.extend([process_date, DEFAULT_GESTOR])
-    result_sets = run_query_sets("SET NOCOUNT ON;\n" + ";\n".join(statements), tuple(params))
+    statements = [
+        f"SELECT DISTINCT {_quote(column)} AS valor FROM {FOTO_OPERACION} "
+        f"WHERE [periodo] = ? AND {_quote(column)} IS NOT NULL AND {_quote(column)} <> '' ORDER BY valor"
+        for _, column in value_columns
+    ]
+    result_sets = run_query_sets(
+        "SET NOCOUNT ON;\n" + ";\n".join(statements), tuple(period for _ in value_columns)
+    )
 
     def values(index: int) -> list[str]:
         return [_text(row.get("valor")) for row in result_sets[index] if _text(row.get("valor"))]
 
-    option_values = {
-        key: values(index)
-        for index, (key, _) in enumerate(value_columns)
-    }
+    option_values = {key: values(index) for index, (key, _) in enumerate(value_columns)}
+    logger.info("Filtros Contactabilidad Itaú Vencida obtenidos: periodo=%s contencion=%s", period, process_date)
     return {
         "periodos": _periodos_disponibles(),
         "periodo": period,
@@ -1001,34 +835,12 @@ def _filter_values_uncached(period: str, process_date: str) -> dict:
         "canales": option_values["canales"],
         "gestores": [DEFAULT_GESTOR],
         "fases_cliente": option_values["fases_cliente"],
-        "glosas_tipo_cartera": option_values.get("glosas_tipo_cartera", []),
+        "glosas_tipo_cartera": option_values["glosas_tipo_cartera"],
         "sub_productos": option_values["sub_productos"],
         "productos": option_values["sub_productos"],
         "tipos_campana": option_values["tipos_campana"],
         "detalles_marca": option_values["detalles_marca"],
         "estados_contencion": ["SI", "NO"],
+        "medibles": ["SI", "NO"],
         "estados_contacto": ["Contacto Titular", "Contacto Tercero", "Sin Contacto", "Sin Gestión"],
     }
-
-
-def get_filter_values(filters: dict | None = None) -> dict:
-    source = filters or {}
-    period = _parse_period(source.get("periodo") or source.get("fecha_proceso"))
-    process_date = _resolve_contencion_date(period)
-    now = monotonic()
-    with _filter_cache_lock:
-        cached = _filter_cache.get(period)
-        if cached and now - cached[0] < FILTER_CACHE_TTL_SECONDS:
-            return deepcopy(cached[1])
-    result = _filter_values_uncached(period, process_date)
-    logger.info(
-        "Filtros Contactabilidad Itaú Vencida obtenidos: periodo=%s contencion=%s",
-        period,
-        process_date,
-    )
-    with _filter_cache_lock:
-        _filter_cache[period] = (monotonic(), deepcopy(result))
-        expired = [key for key, (created, _) in _filter_cache.items() if monotonic() - created >= FILTER_CACHE_TTL_SECONDS]
-        for key in expired:
-            _filter_cache.pop(key, None)
-    return result
