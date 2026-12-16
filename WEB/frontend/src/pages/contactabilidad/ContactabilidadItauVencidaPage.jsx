@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   downloadContactabilidadItauDetalle,
+  downloadContactabilidadItauPdf,
   fetchContactabilidadItauDashboard,
   fetchContactabilidadItauFilters,
 } from "../../api";
@@ -16,11 +17,11 @@ const EMPTY_FILTERS = {
   canal: [],
   fase_cliente: [],
   glosa_tipo_cartera: [],
-  producto: [],
   tipo_campana: [],
   detalle_marca: [],
   estado_contencion: [],
   estado_contacto: [],
+  medible: [],
 };
 
 function number(value, digits = 0) {
@@ -138,7 +139,7 @@ function MultiSelect({ label, value, options = [], onChange }) {
 
 function Kpi({ label, value, subtitle, accent = "" }) {
   return (
-    <div className="col-12 col-sm-6 col-xl-3">
+    <div className="col">
       <div className={`card contact-kpi h-100 ${accent}`}>
         <div className="card-body">
           <div className="contact-kpi-label">{label}</div>
@@ -150,9 +151,22 @@ function Kpi({ label, value, subtitle, accent = "" }) {
   );
 }
 
-function Section({ title, children }) {
+// Filtros que se listan al imprimir (el panel de filtros no se imprime).
+const FILTROS_PDF = [
+  ["Segmento", "segmento"],
+  ["Canal", "canal"],
+  ["Fase Cliente", "fase_cliente"],
+  ["Producto", "glosa_tipo_cartera"],
+  ["Tipo Campaña", "tipo_campana"],
+  ["Detalle Marca", "detalle_marca"],
+  ["Estado Contención", "estado_contencion"],
+  ["Medible", "medible"],
+  ["Estado Contacto", "estado_contacto"],
+];
+
+function Section({ title, children, className = "" }) {
   return (
-    <section className="card contact-section">
+    <section className={`card contact-section ${className}`.trim()}>
       <div className="card-body">
         <div className="contact-section-heading"><h2>{title}</h2></div>
         {children}
@@ -347,9 +361,9 @@ export default function ContactabilidadItauVencidaPage() {
   const dataVersion = useDataVersion();
   const [options, setOptions] = useState({
     periodos: [], segmentos: [], canales: [],
-    fases_cliente: [], glosas_tipo_cartera: [], sub_productos: [],
+    fases_cliente: [], glosas_tipo_cartera: [],
     tipos_campana: [], detalles_marca: [],
-    estados_contencion: [], estados_contacto: [],
+    estados_contencion: [], estados_contacto: [], medibles: [],
   });
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [data, setData] = useState({ periodo: "", fecha_contencion: "", resumen: null, estado: null, tubo: null, evolucion: null, detalle: null });
@@ -358,6 +372,7 @@ export default function ContactabilidadItauVencidaPage() {
   const [loading, setLoading] = useState(true);
   const [filtersLoading, setFiltersLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -372,11 +387,11 @@ export default function ContactabilidadItauVencidaPage() {
         canales: body.canales || [],
         fases_cliente: body.fases_cliente || [],
         glosas_tipo_cartera: body.glosas_tipo_cartera || [],
-        sub_productos: body.sub_productos || body.productos || [],
         tipos_campana: body.tipos_campana || [],
         detalles_marca: body.detalles_marca || [],
         estados_contencion: body.estados_contencion || [],
         estados_contacto: body.estados_contacto || [],
+        medibles: body.medibles || ["SI", "NO"],
       });
       setFilters((prev) => conCambios(prev, {
         periodo: prev.periodo ? fechaVigente(prev.periodo, options.periodos, body.periodos) : body.periodo || body.periodos?.[0] || "",
@@ -441,6 +456,18 @@ export default function ContactabilidadItauVencidaPage() {
     }
   }
 
+  async function exportarPdf() {
+    setPdfBusy(true);
+    try {
+      const file = await downloadContactabilidadItauPdf(requestFilters);
+      saveDownload(file.blob, file.filename);
+    } catch (err) {
+      setError(err.message || "No se pudo generar el PDF");
+    } finally {
+      setPdfBusy(false);
+    }
+  }
+
   function clearFilters() {
     setPage(1);
     setSearch("");
@@ -459,17 +486,29 @@ export default function ContactabilidadItauVencidaPage() {
     <main className="container-fluid contact-page">
       <div className="contact-topbar">
         <div className="contact-heading">
-          <Link to="/contactabilidad" className="contact-back-link">← Volver a Contactabilidad</Link>
+          <Link to="/contactabilidad" className="contact-back-link no-print">← Volver a Contactabilidad</Link>
           <div className="contact-title-row">
             <div>
               <h1>Contactabilidad Itaú Vencida</h1>
               {contencionDate && <p className="contact-subtitle">Resultado período <strong>{periodLabel(activePeriod)}</strong> · Contención al <strong>{dateLabel(contencionDate)}</strong></p>}
+              <p className="contact-subtitle print-only">
+                Filtros: {FILTROS_PDF.filter(([, key]) => filters[key]?.length).map(([label, key]) => `${label}: ${filters[key].join(", ")}`).join(" · ") || "sin filtros"}
+              </p>
             </div>
+            <button
+              type="button"
+              className="contact-secondary-button no-print"
+              onClick={exportarPdf}
+              disabled={loading || !data.resumen || pdfBusy}
+              title="Descargar esta vista en PDF"
+            >
+              <i className="bi bi-file-earmark-pdf" aria-hidden="true" /> {pdfBusy ? "Generando PDF…" : "Exportar PDF"}
+            </button>
           </div>
         </div>
       </div>
 
-      <section className="contact-filter-panel">
+      <section className="contact-filter-panel no-print">
         <div className="contact-filter-heading">
           <div><span className="contact-eyebrow">Configuración de vista</span><h2>Filtros de consulta</h2></div>
           <button type="button" className="contact-clear-button" onClick={clearFilters}>↻ Limpiar filtros</button>
@@ -480,21 +519,23 @@ export default function ContactabilidadItauVencidaPage() {
           <MultiSelect label="Canal" value={filters.canal} options={options.canales} onChange={(value) => updateFilter("canal", value)} />
           <MultiSelect label="Fase Cliente" value={filters.fase_cliente} options={options.fases_cliente} onChange={(value) => updateFilter("fase_cliente", value)} />
           <MultiSelect label="Producto" value={filters.glosa_tipo_cartera} options={options.glosas_tipo_cartera} onChange={(value) => updateFilter("glosa_tipo_cartera", value)} />
-          <MultiSelect label="Sub Producto" value={filters.producto} options={options.sub_productos} onChange={(value) => updateFilter("producto", value)} />
           <MultiSelect label="Tipo Campaña" value={filters.tipo_campana} options={options.tipos_campana} onChange={(value) => updateFilter("tipo_campana", value)} />
           <MultiSelect label="Detalle Marca" value={filters.detalle_marca} options={options.detalles_marca} onChange={(value) => updateFilter("detalle_marca", value)} />
           <MultiSelect label="Estado Contención" value={filters.estado_contencion} options={options.estados_contencion} onChange={(value) => updateFilter("estado_contencion", value)} />
+          <MultiSelect label="Medible" value={filters.medible} options={options.medibles} onChange={(value) => updateFilter("medible", value)} />
           <MultiSelect label="Estado Contacto" value={filters.estado_contacto} options={options.estados_contacto} onChange={(value) => updateFilter("estado_contacto", value)} />
         </div>}
         <div className="contact-filter-footer"><span>Los cambios se aplican automáticamente</span><span className="contact-filter-hint">Los menús permiten seleccionar varios valores</span></div>
       </section>
 
-      {error && <div className="alert alert-danger contact-alert d-flex justify-content-between align-items-center">{error}<button className="btn btn-sm btn-outline-danger" onClick={() => setFilters((prev) => ({ ...prev }))}>Reintentar</button></div>}
+      {error && <div className="alert alert-danger contact-alert no-print d-flex justify-content-between align-items-center">{error}<button className="btn btn-sm btn-outline-danger" onClick={() => setFilters((prev) => ({ ...prev }))}>Reintentar</button></div>}
       {loading && <LoadingDashboard />}
 
       {!loading && <>
-        <div className="row g-3 contact-kpi-grid">
-          <Kpi label="Total Gestiones" value={number(summary.total_gestiones)} subtitle="Call + Terreno" accent="is-primary" />
+        <div className="row row-cols-1 row-cols-sm-2 row-cols-lg-3 row-cols-xl-5 g-3 contact-kpi-grid">
+          <Kpi label="Total Gestiones" value={number(summary.total_gestiones)} subtitle="Todas: llamadas, discador, terreno, SMS, mail" accent="is-primary" />
+          <Kpi label="Gestiones Call" value={number(summary.gestiones_call)} subtitle={`${number(summary.clientes_call)} clientes · ${number(summary.recurrencia_call, 1)} por RUT`} />
+          <Kpi label="Gestiones Terreno" value={number(summary.gestiones_terreno)} subtitle={`${number(summary.clientes_terreno)} clientes · ${number(summary.recurrencia_terreno, 1)} por RUT`} />
           <Kpi label="Total Casos" value={number(summary.total_clientes)} subtitle="RUT de contención" />
           <Kpi label="Intensidad Promedio" value={number(summary.recurrencia, 1)} subtitle={`gestiones por RUT`} />
           <Kpi label="% Gestionado" value={pct(summary.porcentaje_gestionado)} subtitle={`${number(summary.clientes_gestionados)} clientes`} />
@@ -505,7 +546,7 @@ export default function ContactabilidadItauVencidaPage() {
         </div>
         <Section title="Tubo de Contactabilidad"><div className="table-responsive"><table className="table contact-table align-middle mb-0"><thead><tr><th>Gestor</th><th>Total Casos</th><th>Contacto Titular</th><th>% Titular</th><th>Casos con Promesa</th><th>% Promesa</th><th>Promesas Cumplidas</th><th>% Promesa Cumplida</th></tr></thead><tbody>{tubeRows.length ? tubeRows.map((row) => <tr key={row.gestor}><td><span className="contact-table-gestor">{row.gestor}</span></td><td>{number(row.casos_asignados)}</td><td>{number(row.casos_contacto_titular)}</td><td>{pct(row.porcentaje_contacto_titular)}</td><td>{number(row.casos_promesa)}</td><td>{pct(row.porcentaje_promesa)}</td><td>{number(row.promesas_cumplidas)}</td><td>{pct(row.porcentaje_promesa_cumplida)}</td></tr>) : <tr><td colSpan="8"><Empty /></td></tr>}</tbody></table></div></Section>
         <Section title="Evolución diaria · % Contacto Titular vs mes anterior"><ComparativeChart data={evolucion} /></Section>
-        <Section title="Detalle de clientes y gestiones"><div className="contact-detail-toolbar"><input className="form-control contact-search" placeholder="Buscar por RUT u operación" value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} /><button className="contact-secondary-button" onClick={() => { setSearch(""); setPage(1); }}>Limpiar búsqueda</button><button className="contact-secondary-button contact-export-button" type="button" onClick={exportDetalle} disabled={exporting || !detail.total}>{exporting ? "Descargando..." : "⭳ Descargar Excel"}</button></div><div className="table-responsive"><table className="table contact-table align-middle mb-2"><thead><tr><th>RUT</th><th>Operación</th><th>Última Gestión</th><th>Tipo Gestión</th><th>Gestión</th><th>Contuvo</th><th>Fecha Promesa</th></tr></thead><tbody>{detail.rows.length ? detail.rows.map((row) => <tr key={`${row.rut}-${row.operacion}`}><td>{row.rut}</td><td>{row.operacion || "-"}</td><td>{dateLabel(row.ultima_gestion)}</td><td>{row.tipo_gestion || "-"}</td><td>{contactoLabel(row.estado_contacto)}</td><td><span className={`contact-flag ${row.contuvo === "SI" ? "is-yes" : "is-no"}`}>{row.contuvo || "NO"}</span></td><td>{dateLabel(row.fecha_promesa)}</td></tr>) : <tr><td colSpan="7"><Empty /></td></tr>}</tbody></table></div><div className="contact-pagination"><span>{number(detail.total)} registros · mostrando {detail.rows.length}</span><div><button className="contact-secondary-button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page}</span><button className="contact-secondary-button" disabled={page * PAGE_SIZE >= detail.total} onClick={() => setPage((value) => value + 1)}>Siguiente</button></div></div></Section>
+        <Section title="Detalle de clientes y gestiones" className="no-print"><div className="contact-detail-toolbar"><input className="form-control contact-search" placeholder="Buscar por RUT u operación" value={search} onChange={(event) => { setPage(1); setSearch(event.target.value); }} /><button className="contact-secondary-button" onClick={() => { setSearch(""); setPage(1); }}>Limpiar búsqueda</button><button className="contact-secondary-button contact-export-button" type="button" onClick={exportDetalle} disabled={exporting || !detail.total}>{exporting ? "Descargando..." : "⭳ Descargar Excel"}</button></div><div className="table-responsive"><table className="table contact-table align-middle mb-2"><thead><tr><th>RUT</th><th>Operación</th><th>Última Gestión</th><th>Tipo Gestión</th><th>Gestión</th><th>Contuvo</th><th>Fecha Promesa</th></tr></thead><tbody>{detail.rows.length ? detail.rows.map((row) => <tr key={`${row.rut}-${row.operacion}`}><td>{row.rut}</td><td>{row.operacion || "-"}</td><td>{dateLabel(row.ultima_gestion)}</td><td>{row.tipo_gestion || "-"}</td><td>{contactoLabel(row.estado_contacto)}</td><td><span className={`contact-flag ${row.contuvo === "SI" ? "is-yes" : "is-no"}`}>{row.contuvo || "NO"}</span></td><td>{dateLabel(row.fecha_promesa)}</td></tr>) : <tr><td colSpan="7"><Empty /></td></tr>}</tbody></table></div><div className="contact-pagination"><span>{number(detail.total)} registros · mostrando {detail.rows.length}</span><div><button className="contact-secondary-button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Anterior</button><span>Página {page}</span><button className="contact-secondary-button" disabled={page * PAGE_SIZE >= detail.total} onClick={() => setPage((value) => value + 1)}>Siguiente</button></div></div></Section>
       </>}
     </main>
   );

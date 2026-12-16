@@ -12,7 +12,6 @@ import logging
 import os
 import threading
 import time
-from datetime import date
 
 import cache
 
@@ -21,6 +20,7 @@ logger = logging.getLogger("uvicorn.error")
 
 # (servicio, funcion de filtros, nombre del filtro de fecha, vistas de la pagina)
 # Procuradores no va: muestra siempre las gestiones al dia (sin cache), precalentarlo no sirve.
+# KPI Operacional tampoco: se sirve desde la foto del dia (kpi_foto.py).
 MODULOS = [
     ("sc_tardia", "get_filter_values", "periodo", ["get_general_view", "get_cycle_view", "get_metas"]),
     ("sc_temprana", "get_filter_values", "periodo", ["get_cycle_view"]),
@@ -32,6 +32,7 @@ MODULOS = [
     ("bit", "get_filter_values", "periodo", ["get_general", "get_tramos", "get_negocios"]),
     ("la_araucana", "get_filtros", "periodo", ["get_resumen", "get_negocios"]),
     ("bit_castigo", "get_filter_values", "periodo", ["get_general"]),
+    ("contactabilidad_itau_vencida", "get_filter_values", "periodo", ["get_dashboard"]),
 ]
 
 # Se recarga un minuto antes de que venza lo guardado.
@@ -51,14 +52,6 @@ def precalentar_modulo(nombre: str, fn_filtros: str, clave_fecha: str, vistas: l
     filtros_fn(fechas[0])
     for vista in vistas:
         getattr(servicio, vista)({clave_fecha: fechas[0]})
-
-
-def precalentar_kpi_operacional() -> None:
-    """KPI Operacional no se filtra por fecha: filtros y vista inicial (todos los mandantes), con la misma
-    clave que pide la pagina. Los mandantes quedan en cache con la primera visita."""
-    servicio = importlib.import_module("services.kpi_operacional_service")
-    servicio.get_filter_values({})
-    servicio.get_dashboard({}, hoy=date.today())
 
 
 def precalentar_sc_piloto() -> None:
@@ -87,7 +80,6 @@ def precalentar(renovar: bool = True) -> None:
     candados de la cache: sirve justo despues de limpiarla, cuando las paginas abiertas tambien piden."""
     pasos = [(modulo[0], functools.partial(precalentar_modulo, *modulo)) for modulo in MODULOS]
     pasos.append(("sc_piloto", precalentar_sc_piloto))
-    pasos.append(("kpi_operacional", precalentar_kpi_operacional))
     pasos.append(("facturas", precalentar_facturas))
     with cache.refrescando() if renovar else contextlib.nullcontext():
         for nombre, paso in pasos:
