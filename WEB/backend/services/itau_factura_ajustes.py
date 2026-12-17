@@ -6,6 +6,8 @@ Si el mes tiene factura cargada:
   apelar. El caso sigue en la meta (saldo inicial) con contenido 0.
 - Las operaciones renegociadas segun la factura (FLAG_RENE_MES = 1) se suman a los Negocios, ademas de las que marca
   la contencion (RENE_MES).
+- fecha_pago: FECHA_PAGO de la factura por operacion (el dia real del pago; la contencion solo muestra la primera
+  foto en que aparece contenida).
 
 Las exclusiones salen del analisis de apelacion, que tarda: se calculan al subir la factura (guardar_excluidas) y
 quedan en dbo.apelacion_itau_vv_excluidas. Cruce por RUT + ultimos 7 digitos de la operacion, igual que la apelacion.
@@ -97,9 +99,19 @@ def _ajustes(mes: date, archivo: str | None) -> dict:
         (int(r["rut"]), str(r["oper7"]))
         for r in run_query(f"SELECT rut, oper7 FROM {TABLA_DETALLE} WHERE periodo = ? AND flag_rene_mes = 1", (mes,))
     }
+    # Si una operacion viene en mas de una fila de la factura, la primera fecha de pago.
+    fecha_pago = {
+        (int(r["rut"]), str(r["oper7"])): r["fecha_pago"]
+        for r in run_query(
+            f"SELECT rut, oper7, MIN(fecha_pago) AS fecha_pago FROM {TABLA_DETALLE} "
+            "WHERE periodo = ? AND fecha_pago IS NOT NULL GROUP BY rut, oper7",
+            (mes,),
+        )
+    }
     return {
         "excluidas": excluidas,
         "rene": rene,
+        "fecha_pago": fecha_pago,
         "resumen": {
             "periodo": mes.strftime("%Y-%m"),
             "archivo": archivo,

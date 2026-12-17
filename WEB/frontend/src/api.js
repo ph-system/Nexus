@@ -845,13 +845,15 @@ export async function fetchCarterizadosResumen() {
 }
 
 // cartera: codigo ("" = reconocer por el nombre del archivo); mes: "YYYY-MM" ("" = el del Excel);
-// ejecutivos: { nombre en el archivo: nombre elegido }.
-async function postCarterizado(accion, { archivo, cartera = "", mes = "", ejecutivos = {} }) {
+// ejecutivos: { nombre en el archivo: nombre elegido }; modo: "reemplazar" (el mes completo) o "agregar".
+// archivo: el Excel o un File .tsv con el texto pegado desde Excel.
+async function postCarterizado(accion, { archivo, cartera = "", mes = "", ejecutivos = {}, modo = "reemplazar" }) {
   const form = new FormData();
   form.append("archivo", archivo);
   form.append("cartera", cartera || "");
   form.append("mes", mes || "");
   form.append("ejecutivos", JSON.stringify(ejecutivos || {}));
+  form.append("modo", modo || "reemplazar");
   // Sin Content-Type: el navegador lo arma con el separador del formulario.
   return apiFetch(`${API_BASE}/api/carterizados/${accion}`, { method: "POST", body: form });
 }
@@ -866,7 +868,7 @@ export async function previsualizarCarterizado(params) {
   return body;
 }
 
-// Reemplaza en la tabla de la cartera los meses del archivo (o el mes elegido).
+// Reemplaza el mes elegido en la tabla de la cartera, o le suma las filas (modo "agregar").
 export async function cargarCarterizado(params) {
   const res = await postCarterizado("cargar", params);
   const body = await res.json().catch(() => ({}));

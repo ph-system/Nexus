@@ -169,7 +169,10 @@ def _guardar(foto: dict) -> None:
     try:
         ARCHIVO.parent.mkdir(parents=True, exist_ok=True)
         with _lock:
-            texto = json.dumps(foto, ensure_ascii=False, default=str)
+            # combinaciones es el memo del servicio: ademas de las filas por periodo trae claves compuestas (tuplas, p. ej.
+            # fechas_datos) que JSON no admite y cuyos valores son fechas. No se guardan: se recalculan al pedirlas.
+            combinaciones = {k: v for k, v in foto["combinaciones"].items() if isinstance(k, str)}
+            texto = json.dumps({**foto, "combinaciones": combinaciones}, ensure_ascii=False, default=str)
         temporal = ARCHIVO.with_suffix(".tmp")
         temporal.write_text(texto, encoding="utf-8")
         temporal.replace(ARCHIVO)

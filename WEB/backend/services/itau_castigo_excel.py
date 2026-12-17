@@ -3,7 +3,8 @@
 Hoja CUMPLIMIENTOS: una tabla por cobrador (Phoenix / Phoenix MCV) con META, AVANCE y %CUMPL del recupero y
 la base de cada indicador (efectividad, cobertura, contencion cruce vigente). Los % son formulas, asi que se
 puede corregir un valor a mano. Debajo, los nuevos convenios.
-Luego una hoja por medible con su detalle por RUT u operacion. La fila grupal PHOENIX no va en el informe.
+Luego una hoja por medible con su detalle por RUT u operacion. La fila grupal PHOENIX no va en el informe,
+salvo en la hoja RECUPERO: trae todo el archivo de recupero y esos RUT salen como SIN EJECUTIVO.
 """
 from __future__ import annotations
 
@@ -125,6 +126,19 @@ def _orden_detalle(fila: dict) -> tuple:
     return (fila.get("cobrador_vista", ""), por_apellido(fila["ejecutivo"]), fila["rut"], fila.get("operacion", ""))
 
 
+SIN_EJECUTIVO = "SIN EJECUTIVO"
+
+
+def _ejecutivo(nombre: str) -> str:
+    """La fila grupal PHOENIX (RUT sin ejecutivo) se muestra como SIN EJECUTIVO en el detalle de recupero."""
+    return SIN_EJECUTIVO if str(nombre or "").strip().upper() == "PHOENIX" else nombre
+
+
+def _orden_recupero(fila: dict) -> tuple:
+    # Por cobrador; dentro de cada uno, los RUT sin ejecutivo al final.
+    return (fila["cobrador_vista"], fila["ejecutivo"] == SIN_EJECUTIVO, por_apellido(fila["ejecutivo"]), fila["rut"])
+
+
 def build_excel(fecha_carga: str | None) -> tuple:
     filtros = {"fecha_carga": fecha_carga}
     general = get_general(filtros)
@@ -134,14 +148,20 @@ def build_excel(fecha_carga: str | None) -> tuple:
     wb = Workbook()
     _hoja_cumplimientos(wb.active, general, convenios)
 
+    # Todo el universo del archivo de recupero: con recupero 0, sin ejecutivo y fuera de la asignacion del mes.
+    recupero = [
+        {**f, "ejecutivo": _ejecutivo(f["ejecutivo"]), "ejecutivo_meta": _ejecutivo(f["ejecutivo_meta"])}
+        for f in get_recupero_detalle(filtros)
+    ]
     hoja_detalle(
         wb, "RECUPERO",
         [("EJECUTIVO", 28, None), ("COBRADOR_VISTA", 16, None), ("EJECUTIVO META", 28, None), ("COBRADOR META", 16, None),
-         ("RUT", 13, None), ("NOMBRE", 36, None), ("DEUDA", 15, MONEDA), ("RECUPERO", 15, MONEDA), ("FECHA RECUPERO", 15, FECHA)],
+         ("RUT", 13, None), ("NOMBRE", 36, None), ("ASIGNADO", 11, None), ("DEUDA", 15, MONEDA), ("RECUPERO", 15, MONEDA),
+         ("FECHA RECUPERO", 15, FECHA)],
         [
             [f["ejecutivo"], f["cobrador_vista"], f["ejecutivo_meta"], f["cobrador_meta"], f["rut"], f["nombre"],
-             f["deuda"], f["recupero"], _fecha(f["fecha_recupero"])]
-            for f in sorted(sin_phoenix(get_recupero_detalle(filtros)), key=_orden_detalle)
+             "SI" if f["asignado"] else "NO", f["deuda"], f["recupero"], _fecha(f["fecha_recupero"])]
+            for f in sorted(recupero, key=_orden_recupero)
         ],
     )
     hoja_detalle(

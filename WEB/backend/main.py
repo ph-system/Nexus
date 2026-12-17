@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 import contactabilidad_foto
 import datos_version
+import documento_crm
 import kpi_auto
 import kpi_foto
 import precalentar
@@ -50,6 +51,7 @@ async def lifespan(_app: FastAPI):
     contactabilidad_foto.iniciar()
     recupero_tanner.iniciar()
     recupero_sc.iniciar()
+    documento_crm.iniciar()
     yield
 
 

@@ -40,11 +40,11 @@ TABLAS = [
     "tmp_BIT_asignacion", "tmp_BIT_asignacion_mensual", "tmp_BIT_carterizado", "tmp_BIT_castigo",
     "tmp_BIT_contencion", "tmp_BIT_metas", "tmp_FECHA_COMPROMISO_CRM", "tmp_GEST_CRM", "tmp_LA_asignacion",
     "tmp_LA_pagos", "tmp_LA_respuesta", "tmp_asig_GM", "tmp_asignacion_forum", "tmp_asignacion_veritus", "tmp_bench_SC_Castigo",
-    "tmp_bench_SC_Castigo_tel", "tmp_bench_STC", "tmp_bench_anticipa_tel", "factura_alto_impacto",
+    "tmp_bench_SC_Castigo_tel", "tmp_bench_SC_judicial", "tmp_bench_STC", "tmp_bench_anticipa_tel", "factura_alto_impacto",
     "tmp_bench_STC_tel", "tmp_bench_STH", "tmp_bench_temp_STC", "tmp_carterizado_GM", "tmp_carterizado_ITAU_CASTIGO",
     "tmp_carterizado_ITAU_VENCIDA", "tmp_carterizado_SC_MT_TELEFONIA", "tmp_carterizado_SCT", "tmp_carterizado_STH",
-    "tmp_ejecutivos",
-    "tmp_itau_castigo_asignacion", "tmp_pagos_gm",
+    "tmp_documento_crm", "tmp_ejecutivos",
+    "tmp_itau_castigo_asignacion", "tmp_pagos_gm", "tmp_tanner_recupero", "tmp_veritus_pagos",
 ]
 
 INTERVALO = 3  # segundos entre revisiones

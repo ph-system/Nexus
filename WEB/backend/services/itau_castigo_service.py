@@ -236,9 +236,11 @@ CRUCE_COBRADOR_SQL = (
 
 @cached_view
 def get_recupero_detalle(filters: dict) -> list[dict]:
-    """Recupero por RUT del ultimo archivo de recupero, con el ejecutivo y cobrador del resumen general (la suma
-    por ejecutivo y cobrador da el Recupero_Total del panel). Ejecutivo_Meta y Cobrador_Meta son la fila donde el
-    RUT suma al recupero de la meta (Recupero_Meta). El archivo del banco no trae numero de operacion."""
+    """Todo el universo del ultimo archivo de recupero, un RUT por fila, incluso con recupero 0, sin ejecutivo
+    (PHOENIX) o fuera de la asignacion del mes (pedido de la usuaria 2026-12-15). Ejecutivo y cobrador son los del
+    resumen general (la suma por ejecutivo y cobrador da el Recupero_Total del panel); Ejecutivo_Meta y Cobrador_Meta
+    son la fila donde el RUT suma al recupero de la meta (Recupero_Meta). El archivo del banco no trae numero de
+    operacion."""
     fecha_carga = _parse_fecha_carga(filters.get("fecha_carga"))
     periodo = _periodo_from_fecha(fecha_carga)
     source_file = _recup_source_file(fecha_carga)
@@ -255,17 +257,19 @@ def get_recupero_detalle(filters: dict) -> list[dict]:
             MAX(LTRIM(RTRIM(CONCAT(base.NOMBRES, ' ', base.APELLIDO_PAT)))) AS Nombre,
             SUM(COALESCE(CAST(base.MONTO_CASTIGADO AS float), 0)) AS Deuda,
             SUM(COALESCE(CAST(base.RECUPERO AS float), 0)) AS Recupero,
-            MAX(base.FECHA_RECUPERO) AS Fecha_Recupero
+            MAX(base.FECHA_RECUPERO) AS Fecha_Recupero,
+            CAST(CASE WHEN MAX(a.RUT) IS NULL THEN 0 ELSE 1 END AS bit) AS Asignado
         FROM dbo.recup_itau_castigo base
         INNER JOIN rut_ej f
             ON f.RUT = base.RUT
         LEFT JOIN hogar hm
             ON hm.Ejecutivo_Cart = f.Ejecutivo_Cart
            AND hm.rn = 1
+        LEFT JOIN asig a
+            ON a.RUT = base.RUT
         WHERE base.fecha_carga = ?
           AND base.source_file = ?
         GROUP BY f.Ejecutivo, f.Cobrador, COALESCE(hm.Ejecutivo_Cart, '{DEFAULT_EXECUTIVE}'), COALESCE(hm.Cobrador, f.Cobrador), base.RUT
-        HAVING SUM(COALESCE(CAST(base.RECUPERO AS float), 0)) <> 0
         OPTION (HASH JOIN)
         """,
         (periodo[:4] + periodo[5:7], fecha_carga, source_file, periodo, fecha_carga, source_file),
@@ -281,6 +285,7 @@ def get_recupero_detalle(filters: dict) -> list[dict]:
             "deuda": float(row.get("Deuda") or 0),
             "recupero": float(row.get("Recupero") or 0),
             "fecha_recupero": _clean_text(row.get("Fecha_Recupero")),
+            "asignado": bool(row.get("Asignado")),
         }
         for row in rows
     ]

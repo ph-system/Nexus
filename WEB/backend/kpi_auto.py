@@ -33,13 +33,14 @@ GRUPOS = {
     "SC_TELEFONIA": ["tmp_bench_temp_STC"],
     "SC_PILOTO": ["tmp_bench_STC_tel"],
     "SC_TERRENO": ["tmp_bench_STC"],
+    "SC_JUDICIAL": ["tmp_bench_SC_judicial", "procuradores_metas"],
     "LA_ARAUCANA": ["tmp_LA_asignacion", "tmp_LA_pagos"],
-    "FORUM": ["tmp_asignacion_forum"],
-    "VERITUS": ["tmp_asignacion_veritus"],
+    "FORUM": ["tmp_documento_crm", "tmp_asignacion_forum", "procuradores_metas"],
+    "TANNER": ["tmp_documento_crm", "tmp_tanner_recupero", "procuradores_metas"],
+    "VERITUS": ["tmp_documento_crm", "tmp_asignacion_veritus", "tmp_veritus_pagos"],
     "CRM": ["tmp_GEST_CRM", "tmp_FECHA_COMPROMISO_CRM", "kpi_crm_cartera", "kpi_tipo_contacto", "kpi_accion_canal"],
 }
-FUENTES = [tabla for tablas in GRUPOS.values() for tabla in tablas]
-GRUPO_DE = {tabla: grupo for grupo, tablas in GRUPOS.items() for tabla in tablas}
+FUENTES = sorted({tabla for tablas in GRUPOS.values() for tabla in tablas})
 
 INTERVALO = 5  # segundos entre revisiones
 QUIETO_MS = 15000  # las fuentes deben llevar este tiempo sin cambios (los ETL hacen commit por lotes seguidos)
@@ -118,7 +119,7 @@ def _ciclo() -> None:
                     ):
                         # Se marca antes de cargar: lo que llegue mientras corre dispara otra carga.
                         aplicado = huellas
-                        grupos = sorted({GRUPO_DE[t] for t in cambiadas})
+                        grupos = sorted(g for g, tablas in GRUPOS.items() if set(tablas) & set(cambiadas))
                         periodos = _periodos(date.today())
                         logger.info(
                             "kpi_auto: cambiaron %s, cargando %s (%s)",

@@ -27,10 +27,18 @@ data/prueba.xlsx
 
 # Excel de clientes que leen los ETL desde la raiz (ej. ASIGNACION FORUM.xlsx) y sus bloqueos de Office
 /*.xlsx
+/*.xls
+/*.xlsm
+/*.xlsb
 ~$*
 
 # Asignaciones de clientes en CSV en la raiz (ej. 20261106.csv, *_bco_phoenix_ida.csv)
 /*.csv
+
+# Comprimidos en la raiz (suelen traer archivos de clientes)
+/*.zip
+/*.rar
+/*.7z
 
 # Documentos sueltos en la raiz (ej. documentacion API.pdf, transcripciones de reuniones .docx,
 # simuladores/maquetas .html de terceros o de respaldo)
@@ -63,3 +71,6 @@ temp/
 Thumbs.db
 .vscode/
 .idea/
+
+# Notas internas de Procuradores: traen credenciales, nombres de personas y operaciones de clientes
+/PROCURADORES - *.md

@@ -1,10 +1,9 @@
 """Excel de Itau Vigente con el formato del de procuradores.
 
-Hoja CUMPLIMIENTOS: tabla principal con el cumplimiento de cada ejecutivo por variable (Consumo, Hipotecario y,
-en los meses que lo llevan, Castigo), sin % FINAL; desde octubre 2026, el % aporte y la cobertura de gestion. Debajo, el DETALLE CUMPLIMIENTO: una tabla por producto con los saldos de cada fase (META $ = saldo
-inicial x meta de la fase) y el %CUMPL del producto (contenido / meta $, tope 130%), y la del castigo. La tabla
-principal lee esos cuadros con formulas, asi que se puede corregir un valor o una ponderacion a mano.
-En los meses con meta grupal todos los ejecutivos llevan el %CUMPL de la fila TOTAL.
+Hoja CUMPLIMIENTOS: tabla principal por ejecutivo sin columnas de % cumplimiento; desde octubre 2026, el % aporte
+y la cobertura de gestion, y los negocios. Debajo, el DETALLE CUMPLIMIENTO: una tabla por producto con los saldos
+de cada fase (META $ = saldo inicial x meta de la fase) y la del castigo (recupero y meta grupal), tambien sin
+%CUMPL.
 Luego una hoja por medible con su detalle. La fila grupal PHOENIX no va en el informe.
 """
 from __future__ import annotations
@@ -14,8 +13,7 @@ from openpyxl import Workbook
 from services.excel_formato import (
     ordenar_por_apellido, por_apellido,
     AZUL, BLANCA, CELESTE, ENTERO, FECHA, MONEDA, NARANJO, PCT, PCT2, TITULO,
-    anchos_cumplimiento, celda, col, columnas_grupos, formula, guardar, hoja_detalle, ratio, sin_phoenix,
-    tabla_cumplimiento, valor,
+    anchos_cumplimiento, celda, col, formula, guardar, hoja_detalle, ratio, sin_phoenix, tabla_cumplimiento, valor,
 )
 from services.itau_castigo_excel import _fecha
 from services.itau_vigente_service import (
@@ -40,15 +38,9 @@ def _metas_producto(metas: list[dict], producto: str) -> tuple[list[tuple[int, f
     return [(m["fase"], m["meta_contencion"]) for m in propias], (propias[0]["ponderacion"] if propias else 0.0)
 
 
-def _cumpl_grupal(total: int, num: str, den: str, si_cero="0"):
-    """%CUMPL de la fila TOTAL en todas las filas (meta grupal): MIN(num/den, tope) de esa fila."""
-    def fn(ref, _r: int) -> str:
-        n, d = f"{ref(*num)}{total}", f"{ref(*den)}{total}"
-        return f"=IF(N({d})=0,{si_cero},MIN({n}/{d},{CUMPLIMIENTO_MAX}))"
-    return fn
-
-
-def _grupos_producto(producto: str, fases: list[tuple[int, float]], pond: float, grupal: bool, total: int):
+def _grupos_producto(producto: str, fases: list[tuple[int, float]], pond: float, con_cumpl: bool = True):
+    """Cuadro del producto: saldos por fase y el total del producto. con_cumpl=False omite el %CUMPL (Itau
+    Vigente); Itau Vencida lo usa con el %CUMPL, que lee su tabla principal."""
     key = producto.lower()
     grupos = [
         (f"FASE {fase} · META {round(meta * 100, 2):g}%", [
@@ -59,26 +51,20 @@ def _grupos_producto(producto: str, fases: list[tuple[int, float]], pond: float,
         for fase, meta in fases
     ]
     titulo = _total_producto(producto)
-    cumplimiento = (
-        formula("%CUMPL", PCT, _cumpl_grupal(total, (titulo, "CONTENIDO"), (titulo, "META $"), '"N/D"'))
-        if grupal else ratio("%CUMPL", 1, 2, PCT, tope=CUMPLIMIENTO_MAX)
-    )
     grupos.append((titulo, [
         valor("SALDO INI.", f"{key}_saldo_ini", MONEDA),
         valor("CONTENIDO", f"{key}_saldo_cont", MONEDA, NARANJO),
         valor("META $", f"{key}_meta_monto", MONEDA, CELESTE),
-        cumplimiento,
+        *([ratio("%CUMPL", 1, 2, PCT, tope=CUMPLIMIENTO_MAX)] if con_cumpl else []),
         valor("POND.", "pond", PCT, CELESTE, total=pond),
     ]))
     return grupos
 
 
-def _grupos_castigo(castigo: dict, total: int):
+def _grupos_castigo(castigo: dict):
     return [(CASTIGO, [
         valor("RECUPERO", "castigo_recupero", MONEDA, NARANJO),
         valor("META GRUPAL", "castigo_meta", MONEDA, CELESTE, total=castigo["meta"]),
-        # El castigo es grupal: todos llevan el recupero de la suma de los ejecutivos sobre la meta.
-        formula("%CUMPL GRUPAL", PCT, _cumpl_grupal(total, (CASTIGO, "RECUPERO"), (CASTIGO, "META GRUPAL"))),
         valor("POND.", "pond", PCT, CELESTE, total=castigo["ponderacion"]),
     ])]
 
@@ -108,18 +94,17 @@ def _hoja_cumplimientos(ws, general: dict, negocios: dict) -> None:
     conteo = {r["ejecutivo"]: r["negocios"] for r in negocios["rows"]}
     rows = ordenar_por_apellido({**r, "negocios": conteo.get(r["ejecutivo"], 0)} for r in sin_phoenix(general["rows"]))
     n = len(rows)
-    grupal = bool(general.get("meta_grupal"))
     castigo = general.get("castigo")
 
-    # Cuadros del detalle (debajo de la principal): su posicion se calcula antes para que la principal los lea.
+    # Cuadros del detalle, debajo de la principal. Sin columnas de % cumplimiento (ni aqui ni en la principal).
     titulo_detalle = TOP + 2 + n + 3
     top = titulo_detalle + 1
-    detalle = []  # (etiqueta, filas, grupos, top, nombre del grupo con %CUMPL y POND.)
+    detalle = []  # (etiqueta, filas, grupos, top)
     for producto in PRODUCTOS:
         fases, pond = _metas_producto(general["metas"], producto)
         if fases:
-            grupos = _grupos_producto(producto, fases, pond, grupal, top + 2 + n)
-            detalle.append((producto, _filas_producto(rows, producto, pond), grupos, top, _total_producto(producto)))
+            grupos = _grupos_producto(producto, fases, pond, con_cumpl=False)
+            detalle.append((producto, _filas_producto(rows, producto, pond), grupos, top))
             top += 2 + n + 1 + 3
     if castigo:
         filas = [
@@ -127,31 +112,9 @@ def _hoja_cumplimientos(ws, general: dict, negocios: dict) -> None:
              "castigo_meta": castigo["meta"], "pond": castigo["ponderacion"]}
             for r in rows
         ]
-        detalle.append((CASTIGO, filas, _grupos_castigo(castigo, top + 2 + n), top, CASTIGO))
+        detalle.append((CASTIGO, filas, _grupos_castigo(castigo), top))
 
-    # Celdas %CUMPL y POND. de cada cuadro en la fila equivalente a la r de la principal.
-    def celdas(item, r: int) -> tuple[str, str]:
-        _, _, grupos, t, grupo = item
-        ref = columnas_grupos(grupos)
-        cumpl_sub = "%CUMPL GRUPAL" if grupo == CASTIGO else "%CUMPL"
-        fila = r - TOP + t
-        return f"{ref(grupo, cumpl_sub)}{fila}", f"{ref(grupo, 'POND.')}{fila}"
-
-    def variable(item):
-        return lambda _ref, r: f"={celdas(item, r)[0]}"
-
-    def final(_ref, r: int) -> str:
-        pares = [celdas(item, r) for item in detalle]
-        num = "+".join(f"IF(ISNUMBER({x}),{x}*{p},0)" for x, p in pares)
-        den = "+".join(f"IF(ISNUMBER({x}),{p},0)" for x, p in pares)
-        return f'=IF(({den})=0,"N/D",({num})/({den}))' if pares else '="N/D"'
-
-    # Itau Vigente no lleva el % final/grupal: solo el de cada variable (desde octubre 2026, % aporte y cobertura).
-    con_final = False
-    principal = [(f"{CUMPL} GRUPAL" if grupal else CUMPL, [
-        *(formula(item[0], PCT, variable(item)) for item in detalle),
-        *([formula("% FINAL", PCT, final)] if con_final else []),
-    ])]
+    principal = []
     if general.get("con_aporte_cobertura"):
         cont_total = TOP + 2 + n
 
@@ -170,10 +133,10 @@ def _hoja_cumplimientos(ws, general: dict, negocios: dict) -> None:
 
     tabla_cumplimiento(ws, TOP, "CARTERA", "ITAÚ VIGENTE", rows, principal)
 
-    ancho = max([3 + sum(len(specs) for _, specs in grupos) for _, _, grupos, _, _ in detalle], default=0)
+    ancho = max([3 + sum(len(specs) for _, specs in grupos) for _, _, grupos, _ in detalle], default=0)
     if detalle:
         celda(ws, titulo_detalle, 2, "DETALLE CUMPLIMIENTO", font=BLANCA, fill=AZUL, hasta_col=ancho)
-        for etiqueta, filas, grupos, t, _ in detalle:
+        for etiqueta, filas, grupos, t in detalle:
             tabla_cumplimiento(ws, t, "VARIABLE", etiqueta, filas, grupos)
     columnas = max(ancho + 2, 3 + sum(len(specs) for _, specs in principal) + 2)
     anchos_cumplimiento(ws, columnas)

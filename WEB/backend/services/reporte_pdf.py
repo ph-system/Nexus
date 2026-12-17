@@ -1,7 +1,8 @@
 """Informes PDF (texto real, A4 horizontal) del KPI Operacional y de Contactabilidad Itau Vencida.
 
-Se arman con reportlab a partir de los mismos datos que muestra la pagina (el dashboard ya calculado), con tablas
-que nunca se cortan por la mitad, encabezado con titulo y filtros, y numero de pagina en cada hoja.
+Se arman con reportlab a partir de los mismos datos que muestra la pagina (el dashboard ya calculado), con graficos
+(reporte_graficos.py) y tablas que nunca se cortan por la mitad, encabezado con titulo y filtros, y numero de pagina
+en cada hoja.
 """
 from __future__ import annotations
 
@@ -16,7 +17,11 @@ from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
-from reportlab.platypus import BaseDocTemplate, Frame, KeepTogether, PageTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import (
+    BaseDocTemplate, CondPageBreak, Frame, KeepTogether, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+)
+
+from services import reporte_graficos as graf
 
 # ------------------------------------------------------------
 # Estilo
@@ -42,7 +47,7 @@ DESC = ParagraphStyle("desc", parent=_base["Normal"], fontSize=8, leading=10, te
 CELDA = ParagraphStyle("celda", parent=_base["Normal"], fontSize=8, leading=10)
 CELDA_DER = ParagraphStyle("celda_der", parent=CELDA, alignment=TA_RIGHT)
 NOTA = ParagraphStyle("nota", parent=_base["Normal"], fontSize=8, leading=10, textColor=colors.HexColor("#7a5200"),
-                      backColor=colors.HexColor("#fff6e0"), borderPadding=4, spaceBefore=4, spaceAfter=4)
+                      backColor=colors.HexColor("#fff6e0"), borderPadding=4, spaceBefore=9, spaceAfter=6, leftIndent=4, rightIndent=4)
 
 
 # ------------------------------------------------------------
@@ -138,7 +143,8 @@ def _documento(titulo: str, subtitulo: str, historia: list) -> bytes:
         buffer, pagesize=(ancho, alto), leftMargin=margen, rightMargin=margen, topMargin=14 * mm, bottomMargin=13 * mm,
         title=titulo, author="Nexus",
     )
-    marco = Frame(margen, 13 * mm, ancho - 2 * margen, alto - 27 * mm, id="contenido", showBoundary=0)
+    marco = Frame(margen, 13 * mm, ancho - 2 * margen, alto - 27 * mm, id="contenido", showBoundary=0,
+                  leftPadding=0, rightPadding=0)
     doc.addPageTemplates([PageTemplate(id="hoja", frames=[marco], onPage=encabezado)])
     doc.build(historia)
     return buffer.getvalue()
@@ -175,14 +181,15 @@ def _bloque(titulo: str, descripcion: str, contenido: list) -> KeepTogether:
 # ------------------------------------------------------------
 # KPI Operacional
 # ------------------------------------------------------------
+# Todas las cifras, en la tabla del final (los graficos muestran las principales).
 # (clave, nombre, sentido: 1 subir es mejor, -1 bajar es mejor, 0 neutro)
 SECCIONES_KPI = [
-    ("1. Cartera asignada", "Cuántos clientes y cuánta deuda nos entregaron para gestionar en el mes.", [
+    ("Cartera asignada", [
         ("casos", "Casos asignados (RUT únicos)", 0),
         ("operaciones", "Operaciones asignadas", 0),
         ("saldo", "Saldo asignado", 0),
     ]),
-    ("2. Gestión y contacto", "A cuántos clientes llegamos y con cuántos hablamos directamente.", [
+    ("Gestión y contacto", [
         ("cobertura", "Cobertura de gestión", 1),
         ("gestionados", "Clientes gestionados", 1),
         ("sin_gestion", "% sin gestión", -1),
@@ -195,11 +202,11 @@ SECCIONES_KPI = [
         ("contactables_pendientes", "Por contactar (con histórico titular)", -1),
         ("intensidad", "Intensidad de gestión (gestiones por cliente)", 1),
     ]),
-    ("3. Recuperación", "Cuánto pagaron los clientes y qué parte de la deuda asignada representa.", [
+    ("Recuperación", [
         ("pagos", "Pagos recuperados", 1),
         ("recuperacion", "% de recuperación", 1),
     ]),
-    ("4. Compromisos de pago", "Promesas de pago que hicieron los clientes y si las cumplieron.", [
+    ("Compromisos de pago", [
         ("compromisos", "Compromisos generados", 1),
         ("monto_comprometido", "Monto comprometido", 1),
         ("cumplidos", "Cumplidos", 1),
@@ -227,75 +234,229 @@ def _ref_texto(mes: dict | None) -> str:
     return f"{nombre} a {mes['dias_habiles_restantes']} días hábiles del cierre ({fecha_corta(mes['corte_equivalente'])[:5]})"
 
 
-def _tabla_kpis(data: dict, items: list[tuple]) -> Table:
+def _ref_corta(mes: dict | None, al_cierre: bool = False) -> str:
+    """Contra que se compara, para las tarjetas: 'noviembre al 16-11' o 'el cierre de noviembre'."""
+    if not mes:
+        return "el mes anterior"
+    nombre = mes_nombre(mes["periodo"]).lower()
+    if not al_cierre and mes.get("corte_equivalente_varios"):
+        return f"{nombre} a la misma altura"
+    if al_cierre or not mes.get("corte_equivalente") or mes["corte_equivalente"] == mes.get("corte"):
+        return f"el cierre de {nombre}"
+    return f"{nombre} al {fecha_corta(mes['corte_equivalente'])[:5].replace('/', '-')}"
+
+
+def _variacion(delta, tipo: str, sentido: int, ref: str) -> graf.Variacion:
+    """Direccion y lectura de la variacion, con los mismos umbrales que la pagina (trend y verdict)."""
+    if delta is None:
+        return graf.Variacion("", "none", "neutral", "sin mes anterior para comparar")
+    texto = f_delta(delta, tipo)
+    if abs(delta) < (0.005 if tipo == "pp" else 0.01):
+        return graf.Variacion(texto, "flat", "neutral", f"igual que {ref}")
+    direccion = "up" if delta > 0 else "down"
+    if not sentido:
+        return graf.Variacion(texto, direccion, "neutral", f"{'más' if delta > 0 else 'menos'} que {ref}")
+    mejor = delta * sentido > 0
+    return graf.Variacion(texto, direccion, "good" if mejor else "bad", f"{'mejor' if mejor else 'peor'} que {ref}")
+
+
+def _corto(valor, tipo: str) -> str:
+    """Valor sobre la columna: los montos van en MM$ sin simbolo, para que quepan."""
+    return f_mm(valor).removeprefix("$").removesuffix(" MM") if tipo == "money" else FORMATO[tipo](valor)
+
+
+def _tarjeta(data: dict, clave: str, titulo: str, ayuda: str, sentido: int = 1, nota: str = "", clave2: str = "",
+             series: tuple[str, str] | None = None) -> graf.Tarjeta | None:
+    kpi = data["kpis"].get(clave)
+    if not kpi:
+        return None
+    kpi2 = data["kpis"].get(clave2) if clave2 else None
+    meses, fmt, tipo = data["meses"], FORMATO[kpi["tipo"]], kpi["tipo"]
+    anterior = meses[1] if len(meses) > 1 else None
+    notas = []
+    cierre = kpi["valores_cierre"][1] if anterior and len(kpi["valores_cierre"]) > 1 else None
+    if cierre is not None and anterior.get("corte_equivalente") != anterior.get("corte") and cierre != kpi["valores"][1]:
+        notas.append(f"Cierre de {mes_nombre(anterior['periodo']).lower()}: {fmt(cierre)}")
+    if nota:
+        notas.append(nota)
+    columnas = [
+        graf.Columna(mes_corto(meses[i]["periodo"]), kpi["valores"][i], _corto(kpi["valores"][i], tipo),
+                     kpi2["valores"][i] if kpi2 else None, _corto(kpi2["valores"][i], kpi2["tipo"]) if kpi2 else "")
+        for i in reversed(range(len(meses)))
+    ]
+    return graf.Tarjeta(titulo, ayuda + (" En millones de pesos." if tipo == "money" else ""), fmt(kpi["valores"][0]),
+                        _variacion(kpi["delta"], kpi["delta_tipo"], sentido, _ref_corta(anterior, clave in SIN_CORTE)),
+                        columnas, notas, series if kpi2 else None)
+
+
+def _seccion(num: int, titulo: str, descripcion: str, tarjetas: list, por_fila: int = 3, extra=None) -> list:
+    """Titulo y graficos de una seccion, juntos en la misma hoja: si no caben en lo que queda, empieza en otra."""
+    tarjetas = [t for t in tarjetas if t]
+    filas = [graf.FilaTarjetas(tarjetas[i:i + por_fila], por_fila) for i in range(0, len(tarjetas), por_fila)]
+    bloques = filas + ([extra] if extra else [])
+    piezas = [Paragraph(f"{num}. {titulo}", SECCION), Paragraph(descripcion, DESC)]
+    for i, bloque in enumerate(bloques):
+        piezas += ([Spacer(1, graf.SEPARACION)] if i else []) + [bloque]
+    alto = sum(b.alto for b in bloques) + graf.SEPARACION * (len(bloques) - 1) + 16 * mm
+    return [CondPageBreak(alto), KeepTogether(piezas)]
+
+
+def _secciones_graficas(data: dict, detalle: list) -> list:
+    """Las cuatro secciones. detalle (por mandante o tramo, son pagos y recuperacion) va despues de Recuperacion."""
+    kpis = data["kpis"]
+    v0 = lambda clave: (kpis.get(clave) or {}).get("valores", [None])[0]  # noqa: E731
+    tarjeta = lambda *a, **k: _tarjeta(data, *a, **k)  # noqa: E731
+
+    historia = _seccion(1, "Cartera asignada", "Cuántos clientes y cuánta deuda nos entregaron para gestionar en el mes.", [
+        tarjeta("casos", "Casos asignados", "Clientes (RUT únicos) asignados y total de operaciones.", 0,
+                clave2="operaciones", series=("RUT únicos", "Operaciones"),
+                nota=f"{f_int(v0('operaciones'))} operaciones"),
+        tarjeta("saldo", "Saldo asignado", "Deuda total asignada.", 0),
+    ], por_fila=2)
+
+    tipos = list(reversed(data.get("tipos_contacto") or []))
+    historia += _seccion(2, "Gestión y contacto", "A cuántos clientes llegamos y con cuántos hablamos directamente.", [
+        tarjeta("cobertura", "Cobertura de gestión", "De cada 100 clientes asignados, cuántos tuvieron al menos una gestión.",
+                nota=f"{f_int(v0('gestionados'))} clientes gestionados"),
+        tarjeta("sin_gestion", "% sin gestión", "De cada 100 clientes asignados, cuántos no tuvieron gestión en el mes.", -1,
+                nota=f"{f_int(v0('no_gestionados'))} clientes sin gestión"),
+        tarjeta("contactabilidad", "Contactabilidad", "De cada 100 clientes gestionados, con cuántos hablamos (titular).",
+                nota=f"{f_int(v0('contacto_directo'))} clientes"),
+        tarjeta("avance_alcance", "Alcance de contacto",
+                "De los asignados que contestaron en los últimos 3 meses, cuántos ya contactamos este mes."),
+        tarjeta("contactables_pendientes", "Por contactar (con histórico)",
+                "Asignados que contestaron en los últimos 3 meses y aún no contactamos este mes.", -1,
+                nota=f"de {f_int(v0('contactables'))} con contacto titular reciente" if v0("contactables") else ""),
+        tarjeta("intensidad", "Intensidad de gestión", "Promedio de gestiones por cliente."),
+    ], extra=graf.BarrasApiladas(
+        "Tipos de contacto", "Mejor contacto logrado con cada cliente gestionado.",
+        [("Directo (titular)", graf.CONTACTO[0], True), ("Indirecto (tercero)", graf.CONTACTO[1], True),
+         ("Sin contacto", graf.CONTACTO[2], False)],
+        [(mes_corto(t["periodo"]), [t.get("directo"), t.get("indirecto"), t.get("sin_contacto")]) for t in tipos
+         if t.get("gestionados")],
+        "gestionados", (f_int, f_pct)))
+
+    historia += _seccion(3, "Recuperación", "Cuánto pagaron los clientes y qué parte de la deuda asignada representa.", [
+        tarjeta("pagos", "Pagos recuperados", "Monto pagado o contenido por los clientes asignados."),
+        tarjeta("recuperacion", "% de recuperación", "Pagos recuperados divididos por el saldo asignado."),
+    ], por_fila=2, extra=_proyeccion(data))
+    historia += detalle
+
+    meses = data["meses"]
+    estados = [kpis.get(k) or {"valores": [None] * len(meses)} for k in ("cumplidos", "pendientes", "incumplidos")]
+    historia += _seccion(4, "Compromisos de pago", "Promesas de pago que hicieron los clientes y si las cumplieron.", [
+        tarjeta("compromisos", "Compromisos generados", "Promesas de pago registradas en el mes.",
+                nota=f"{f_int(v0('pendientes'))} aún no vencen"),
+        tarjeta("monto_comprometido", "Monto comprometido", "Lo que los clientes prometieron pagar."),
+        tarjeta("pct_cumplidos", "% cumplidos", "De los compromisos generados, cuántos se pagaron.",
+                nota=f"{f_int(v0('cumplidos'))} cumplidos"),
+        tarjeta("clientes_promesa", "Clientes con promesa", "Clientes con al menos una promesa de pago en el mes.",
+                nota=f"{f_pct(v0('pct_clientes_promesa'))} de los asignados" if v0("pct_clientes_promesa") is not None else ""),
+        tarjeta("pct_clientes_promesa_cumplida", "% clientes con promesa cumplida",
+                "De los clientes con promesa, cuántos pagaron al menos una.",
+                nota=f"{f_int(v0('clientes_promesa_cumplida'))} clientes"),
+        tarjeta("pct_incumplidos", "% incumplidos", "De los compromisos generados, cuántos vencieron sin pago.", -1,
+                nota=f"{f_int(v0('incumplidos'))} incumplidos"),
+    ], extra=graf.BarrasApiladas(
+        "Estado de los compromisos", "Cumplido: el cliente pagó. Incumplido: venció sin pago. Pendiente: aún no vence.",
+        [("Cumplidos", graf.COMPROMISO[0], True), ("Pendientes", graf.COMPROMISO[1], False),
+         ("Incumplidos", graf.COMPROMISO[2], True)],
+        [(mes_corto(meses[i]["periodo"]), [e["valores"][i] for e in estados]) for i in reversed(range(len(meses)))
+         if any(e["valores"][i] for e in estados)],
+        "compromisos", (f_int, f_pct)))
+    return historia
+
+
+def _proyeccion(data: dict):
+    """Grafico de la proyeccion de cierre; un parrafo si no hay (mes cerrado o sin historial)."""
+    proy = data.get("proyeccion")
+    if not proy or proy.get("proyeccion") is None:
+        texto = ("Proyección de cierre: sin historial de compromisos para proyectar con estos filtros." if proy
+                 else "El mes mostrado ya cerró: no hay proyección de cierre.")
+        parrafo = Paragraph(texto, DESC)
+        parrafo.alto = 6 * mm
+        return parrafo
+    anterior = mes_nombre(data["meses"][1]["periodo"]).lower() if len(data["meses"]) > 1 else "mes anterior"
+    tasa = [mes_nombre(p)[:3].lower() for p in reversed(proy.get("tasa_meses") or [])]
+    cierre = proy.get("cierre_anterior")
+    return graf.Proyeccion(
+        "Proyección de cierre de pagos",
+        "Cuánto se espera cerrar a fin de mes si los compromisos pendientes se cumplen como en los últimos meses.",
+        f_mm(proy["proyeccion"]),
+        _variacion(proy.get("delta_vs_cierre_anterior"), "pct", 1, f"el cierre de {anterior}"),
+        proy.get("pagos_hoy") or 0, proy.get("aporte_tubo") or 0, cierre,
+        f"Cierre de {anterior}: {f_mm(cierre)}",
+        [
+            ("Pagos a hoy", "", f_mm(proy.get("pagos_hoy"))),
+            ("Compromisos pendientes", f"{f_int(proy.get('tubo_n'))} que vencen hasta el {fecha_corta(proy.get('fin_mes'))}",
+             f_mm(proy.get("tubo_monto"))),
+            ("× Cumplimiento en monto",
+             f"{'promedio ' + ', '.join(tasa) + ': ' if tasa else ''}de cada $100 comprometidos, cuánto se pagó", f_pct(proy.get("tasa"))),
+            ("= Aporte esperado de los compromisos", "", f"+ {f_mm(proy.get('aporte_tubo'))}"),
+            ("Proyección de cierre",
+             f"{f_pct(proy['recuperacion_proyectada'])} del saldo asignado" if proy.get("recuperacion_proyectada") is not None else "",
+             f_mm(proy["proyeccion"])),
+        ],
+        "En carteras de contención los pagos suman el saldo completo de la operación contenida y los compromisos, solo el "
+        "monto prometido: por eso su aporte suele verse chico.",
+    )
+
+
+def _tabla_resumen(data: dict) -> Table:
+    """Los indicadores que mejor cuentan como va el mes, con su lectura (igual que el resumen de la pagina)."""
+    anterior = data["meses"][1] if len(data["meses"]) > 1 else None
+    filas_r = [(nombre, FORMATO[kpi["tipo"]](kpi["valores"][0]),
+                _variacion(kpi["delta"], kpi["delta_tipo"], 1, _ref_corta(anterior, clave in SIN_CORTE)))
+               for clave, nombre in (("pagos", "Pagos recuperados"), ("recuperacion", "Recuperación"),
+                                     ("contactabilidad", "Contactabilidad"), ("avance_alcance", "Alcance de contacto"),
+                                     ("cobertura", "Cobertura de gestión"), ("pct_cumplidos", "Compromisos cumplidos"))
+               if (kpi := data["kpis"].get(clave))]
+    proy = data.get("proyeccion") or {}
+    if proy.get("proyeccion") is not None:
+        filas_r.insert(1, ("Proyección de cierre", f_mm(proy["proyeccion"]),
+                           _variacion(proy.get("delta_vs_cierre_anterior"), "pct", 1, _ref_corta(anterior, True))))
+    filas = [["Indicador", "Hoy", "", "Variación", "Lectura"]]
+    estilos = [("ALIGN", (4, 0), (4, -1), "LEFT"), ("LEFTPADDING", (4, 0), (4, -1), 14), ("ALIGN", (2, 0), (2, -1), "RIGHT"),
+               ("FONT", (1, 1), (1, -1), "Helvetica-Bold", 9), ("FONT", (3, 1), (3, -1), "Helvetica-Bold", 8)]
+    for nombre, valor, v in filas_r:
+        filas.append([nombre, valor, graf.Flecha(v.direccion, v.calidad) if v.direccion != "none" else "", v.texto or "-",
+                      v.lectura[0].upper() + v.lectura[1:]])
+        estilos.append(("TEXTCOLOR", (3, len(filas) - 1), (3, len(filas) - 1), graf.CALIDAD[v.calidad][0]))
+    return _tabla(filas, [66 * mm, 40 * mm, 12 * mm, 26 * mm, 129 * mm], estilos=estilos)
+
+
+def _tabla_cifras(data: dict) -> Table:
+    """Todos los indicadores en una tabla, agrupados por seccion."""
     meses = data["meses"]
     orden = list(range(len(meses)))[::-1]  # del mas antiguo al actual
-    anterior = mes_nombre(meses[1]["periodo"]) if len(meses) > 1 else "mes anterior"
+    anterior = mes_nombre(meses[1]["periodo"]).lower() if len(meses) > 1 else "mes anterior"
     cab = ["Indicador", *[mes_corto(meses[i]["periodo"]) + (" (en curso)" if i == 0 and not data.get("mes_anterior") else "") for i in orden],
            "Variación", f"Cierre {anterior}"]
-    filas = [cab]
-    estilos = []
-    for clave, nombre, sentido in items:
-        kpi = data["kpis"].get(clave)
-        if not kpi:
-            continue
-        fmt = FORMATO[kpi["tipo"]]
-        cierre = kpi["valores_cierre"][1] if len(kpi["valores_cierre"]) > 1 else None
-        filas.append([
-            _p(nombre),
-            *[fmt(kpi["valores"][i]) for i in orden],
-            f_delta(kpi["delta"], kpi["delta_tipo"]),
-            fmt(cierre),
-        ])
-        color = _color_delta(kpi["delta"], kpi["delta_tipo"], sentido)
-        if color is not None:
-            estilos.append(("TEXTCOLOR", (len(cab) - 2, len(filas) - 1), (len(cab) - 2, len(filas) - 1), color))
+    filas, estilos = [cab], [("TOPPADDING", (0, 1), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 1), (-1, -1), 2.2)]
+    for seccion, items in SECCIONES_KPI:
+        filas.append([seccion, *[""] * (len(cab) - 1)])
+        fila = len(filas) - 1
+        estilos += [("FONT", (0, fila), (-1, fila), "Helvetica-Bold", 8), ("TEXTCOLOR", (0, fila), (-1, fila), AZUL),
+                    ("BACKGROUND", (0, fila), (-1, fila), colors.white), ("TOPPADDING", (0, fila), (-1, fila), 4)]
+        for clave, nombre, sentido in items:
+            kpi = data["kpis"].get(clave)
+            if not kpi:
+                continue
+            fmt = FORMATO[kpi["tipo"]]
+            cierre = kpi["valores_cierre"][1] if len(kpi["valores_cierre"]) > 1 else None
+            valores = [fmt(kpi["valores"][i]) for i in orden]
+            if clave in ("contacto_directo", "contacto_indirecto", "sin_contacto"):
+                # Con su % de los gestionados: en el grafico, los tramos muy chicos no alcanzan a llevarlo.
+                gestionados = data["kpis"]["gestionados"]["valores"]
+                valores = [f"{v} ({f_pct(kpi['valores'][i] / gestionados[i])})" if gestionados[i] and kpi["valores"][i] is not None
+                           else v for v, i in zip(valores, orden)]
+            filas.append([f"   {nombre}", *valores, f_delta(kpi["delta"], kpi["delta_tipo"]),
+                          fmt(cierre)])
+            color = _color_delta(kpi["delta"], kpi["delta_tipo"], sentido)
+            if color is not None:
+                estilos.append(("TEXTCOLOR", (len(cab) - 2, len(filas) - 1), (len(cab) - 2, len(filas) - 1), color))
     n_meses = len(orden)
-    anchos = [78 * mm, *[30 * mm] * n_meses, 26 * mm, 32 * mm]
-    return _tabla(filas, anchos, estilos=estilos, columna_actual=n_meses)
-
-
-def _tabla_tipos_contacto(data: dict) -> Table:
-    tipos = list(reversed(data.get("tipos_contacto") or []))
-    cab = ["Mejor contacto logrado", *[mes_corto(t["periodo"]) for t in tipos]]
-    filas = [cab]
-    for clave, nombre in (("directo", "Directo (titular)"), ("indirecto", "Indirecto (tercero)"), ("sin_contacto", "Sin contacto")):
-        celdas = []
-        for t in tipos:
-            total = t.get("gestionados") or 0
-            celdas.append(f"{f_int(t.get(clave))} ({f_pct(t.get(clave, 0) / total) if total else '-'})")
-        filas.append([nombre, *celdas])
-    filas.append(["Gestionados", *[f_int(t.get("gestionados")) for t in tipos]])
-    return _tabla(filas, [78 * mm, *[40 * mm] * len(tipos)], columna_actual=len(tipos),
-                  estilos=[("FONT", (0, -1), (-1, -1), "Helvetica-Bold", 8)])
-
-
-def _tabla_proyeccion(data: dict) -> list:
-    proy = data.get("proyeccion")
-    if not proy:
-        return [Paragraph("El mes mostrado ya cerró: no hay proyección.", DESC)]
-    if proy.get("proyeccion") is None:
-        return [Paragraph("Sin historial de compromisos para proyectar con estos filtros.", DESC)]
-    meses_tasa = ", ".join(mes_nombre(p) for p in reversed(proy.get("tasa_meses") or []))
-    anterior = mes_nombre(data["meses"][1]["periodo"]) if len(data["meses"]) > 1 else "mes anterior"
-    filas = [
-        ["Concepto", "Monto"],
-        ["Pagos a hoy", f_mm(proy.get("pagos_hoy"))],
-        [f"Compromisos pendientes que vencen en el mes ({f_int(proy.get('tubo_n'))})", f_mm(proy.get("tubo_monto"))],
-        [_p(f"Cumplimiento histórico en monto ({meses_tasa})"), f_pct(proy.get("tasa"))],
-        ["Aporte esperado del tubo", f_mm(proy.get("aporte_tubo"))],
-        ["Proyección de cierre", f_mm(proy.get("proyeccion"))],
-        ["Recuperación proyectada", f_pct(proy.get("recuperacion_proyectada"))],
-        [f"Cierre de {anterior}", f_mm(proy.get("cierre_anterior"))],
-        [f"Proyección vs cierre de {anterior}", f_delta(proy.get("delta_vs_cierre_anterior"), "pct")],
-    ]
-    estilos = [("FONT", (0, 5), (-1, 5), "Helvetica-Bold", 8), ("BACKGROUND", (0, 5), (-1, 5), FONDO_ACTUAL)]
-    color = _color_delta(proy.get("delta_vs_cierre_anterior"), "pct", 1)
-    if color is not None:
-        estilos.append(("TEXTCOLOR", (1, 8), (1, 8), color))
-    return [Paragraph("Proyección de cierre de pagos", SECCION),
-            Paragraph("Pagos a hoy más los compromisos pendientes del mes, al cumplimiento de los últimos meses.", DESC),
-            _tabla(filas, [110 * mm, 40 * mm], estilos=estilos)]
+    return _tabla(filas, [85 * mm, *[32 * mm] * n_meses, 28 * mm, 32 * mm], estilos=estilos, columna_actual=n_meses)
 
 
 def _tabla_segmentos(data: dict, etiqueta: str, con_mandante: bool, pagos_hasta: dict | None) -> Table | Paragraph:
@@ -330,7 +491,8 @@ def _tabla_segmentos(data: dict, etiqueta: str, con_mandante: bool, pagos_hasta:
             color = _color_delta(delta, tipo, 1)
             if color is not None:
                 estilos.append(("TEXTCOLOR", (col, fila), (col, fila), color))
-    anchos = [65 * mm, 24 * mm, 33 * mm, 33 * mm, *([22 * mm] if con_fecha else []), 28 * mm, 28 * mm, 28 * mm]
+    anchos = [24 * mm, 36 * mm, 36 * mm, *([22 * mm] if con_fecha else []), 30 * mm, 30 * mm, 30 * mm]
+    anchos.insert(0, 273 * mm - sum(anchos))  # ocupa todo el ancho, como los graficos
     return _tabla(filas, anchos, estilos=estilos)
 
 
@@ -379,26 +541,24 @@ def kpi_operacional_pdf(data: dict, alcance: str, etiqueta_tramo: str = "Tramo")
         historia.append(Paragraph(
             f"Se muestra {mes_nombre(actual['periodo'])}: aún no hay asignación cargada de "
             f"{mes_nombre(data.get('periodo_en_curso', actual['periodo']))} para estos filtros.", NOTA))
-    sin_datos = [mes_nombre(m["periodo"]) for m in meses if not m.get("con_datos")]
+    sin_datos = [mes_nombre(m["periodo"]).lower() for m in reversed(meses) if not m.get("con_datos")]
     if sin_datos:
         historia.append(Paragraph(f"Ojo al comparar: no hay asignación cargada en {', '.join(sin_datos)}.", NOTA))
 
-    for titulo_sec, desc, items in SECCIONES_KPI:
-        contenido = [_tabla_kpis(data, items)]
-        if any(clave in SIN_CORTE for clave, _, _ in items):
-            contenido.append(Paragraph(
-                "Alcance de contacto y Por contactar comparan los meses anteriores completos (hasta el cierre).", DESC))
-        historia.append(_bloque(titulo_sec, desc, contenido))
-        if titulo_sec.startswith("2."):
-            historia.append(KeepTogether([Paragraph("Tipos de contacto", SECCION),
-                                          Paragraph("Mejor contacto logrado con cada cliente gestionado.", DESC),
-                                          _tabla_tipos_contacto(data)]))
-        if titulo_sec.startswith("3."):
-            historia.append(KeepTogether(_tabla_proyeccion(data)))
-
+    con_anterior = len(meses) > 1 and bool(meses[1].get("con_datos"))
+    comparado = (f"Comparado con {ref[0].lower() + ref[1:]}. En los gráficos, los meses anteriores van a esa misma altura."
+                 if con_anterior else "Sin datos del mes anterior para comparar.")
+    historia.append(_bloque(f"Resumen de {mes_nombre(actual['periodo']).lower()}",
+                            comparado, [_tabla_resumen(data)]))
     etiqueta = etiqueta_tramo if con_mandante else "Mandante"
-    historia.append(_bloque(f"Detalle por {etiqueta.lower()}", f"{mes_nombre(actual['periodo'])}, comparado con {ref}.",
-                            [_tabla_segmentos(data, etiqueta, con_mandante, pagos_hasta)]))
+    historia += _secciones_graficas(data, [_bloque(f"Detalle por {etiqueta.lower()}",
+                            (f"{mes_nombre(actual['periodo'])}, comparado con {ref[0].lower() + ref[1:]}." if con_anterior
+                             else f"{mes_nombre(actual['periodo'])}."),
+                            [_tabla_segmentos(data, etiqueta, con_mandante, pagos_hasta)])])
+    historia.append(_bloque(
+        "Todas las cifras",
+        "Meses anteriores a la misma altura que los datos de hoy; Alcance de contacto y Por contactar los comparan "
+        "completos, hasta el cierre.", [_tabla_cifras(data)]))
     return _documento(titulo, f"Filtros: {alcance}", historia)
 
 
