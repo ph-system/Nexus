@@ -24,7 +24,7 @@ def filtros(negocio: str | None = Query(default=None), user: dict = Depends(curr
         data = get_filter_values({"negocio": negocio})
     except Exception as exc:
         raise error_500(exc) from exc
-    # Supervisores: solo los negocios de su productividad (auth/negocios_kpi.py).
+    # Que negocios ve cada usuario: auth/negocios_kpi.py (hoy, todos).
     data["negocios"] = filtrar_opciones(data.get("negocios") or [], negocios_permitidos(user, "bench"))
     return FiltersResponse(**data)
 

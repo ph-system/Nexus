@@ -1,6 +1,8 @@
 """Negocios que un supervisor puede ver en los KPI (BENCH, KPI Avance Phoenix, KPI Operacional, KPI diario).
 
-Regla: los supervisores ven en los KPI solo los negocios de las productividades a las que tienen acceso
+BENCH, KPI Avance Phoenix y KPI diario: todo el que tiene la vista ve todos los negocios (FUENTES_RESTRINGIDAS).
+
+KPI Operacional: los supervisores ven solo los negocios de las productividades a las que tienen acceso
 (auth/permissions.py). Asi, al cambiarle la productividad a un supervisor, su KPI cambia solo. Un supervisor
 sin productividad no ve ningun negocio. Los demas roles no se restringen. Excepcion: NEGOCIOS_POR_USUARIO, para
 negocios sin productividad propia.
@@ -17,6 +19,8 @@ import unicodedata
 from fastapi import HTTPException
 
 ROLES_RESTRINGIDOS = {"supervisor"}
+# Fuentes donde se aplica la restriccion. Para volver a limitar BENCH y KPI Avance Phoenix, agregar "bench".
+FUENTES_RESTRINGIDAS = {"operacional"}
 
 # Productividad -> negocios en cada fuente. Procuradores no tiene negocio propio en los KPI.
 NEGOCIOS_POR_PRODUCTIVIDAD: dict[str, dict[str, list[str]]] = {
@@ -51,7 +55,7 @@ def normalizar(valor) -> str:
 
 def negocios_permitidos(user: dict | None, fuente: str) -> set[str] | None:
     """Negocios normalizados que puede ver el usuario. None = sin restriccion; vacio = ninguno."""
-    if not user or str(user.get("role") or "") not in ROLES_RESTRINGIDOS:
+    if fuente not in FUENTES_RESTRINGIDAS or not user or str(user.get("role") or "") not in ROLES_RESTRINGIDOS:
         return None
     acceso = set(user.get("access") or [])
     permitidos: set[str] = set()
