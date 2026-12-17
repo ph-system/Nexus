@@ -69,7 +69,8 @@ FORUM_CLIENTE_ID = 5
 # Gestiones de Forum: mismas reglas que el CRM (_GESTIONES_SQL), sobre gestion_causa y su arbol de estados.
 # La gestion se acredita al procurador de la gestion (o el de la causa si la gestion no lo trae).
 # El arbol de Forum no tiene REACTIVADO, asi que no hay excepcion por reactivacion. Oficios no cruza la fecha de
-# embargo de deudores (no existe en esta base): cuenta solo el primer encargo de incautacion de la operacion.
+# embargo de deudores (no existe en esta base): cuenta solo el primer encargo de incautacion de la operacion (igual
+# que en el CRM).
 # Incautaciones: en este arbol es INCAUTACION / RETIRO VEHICULO (en el CRM, INCAUTADO / INCAUTA VEHICULO).
 _GESTIONES_FORUM_SQL = """
 WITH h AS (
@@ -261,15 +262,10 @@ WHERE h.estado = 'EMBARGO'
   AND h.subestado = 'ENCARGA INCAUTACION RECEPTOR'
   AND h.fecha >= @desde
   AND h.fecha < @hasta
-  -- Causa reactivada: no cuenta si el encargo ya estaba registrado antes de la reactivacion.
+  -- Solo el primer encargo en la historia de la operacion: un re-encargo (la operacion ya tuvo uno antes del mes)
+  -- no cuenta, haya o no reactivacion (decision de la usuaria 2026-12-15, igual que embargos y Forum).
   AND NOT EXISTS (
         SELECT 1 FROM #h prev
-        INNER JOIN #h reac
-            ON reac.op = prev.op
-           AND reac.mandante = prev.mandante
-           AND reac.estado = 'REACTIVADO'
-           AND reac.fecha >= prev.fecha
-           AND reac.fecha <= h.fecha
         WHERE prev.op = d.OP
           AND prev.mandante = d.MANDANTE
           AND prev.subestado = 'ENCARGA INCAUTACION RECEPTOR'

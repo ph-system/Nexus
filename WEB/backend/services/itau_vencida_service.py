@@ -64,21 +64,23 @@ def _load_metas(periodo: str) -> dict[str, dict]:
     return metas
 
 
-# Carterizado deduplicado por RUT para el mes, para no duplicar saldos.
+# Carterizado del mes deduplicado por RUT (o por operacion), para no duplicar saldos. Las filas con oper (noviembre
+# 2026, SQL/024) cruzan por operacion y las sin oper por RUT: dos cruces por igualdad para mantener el HASH JOIN.
 BASE_CTE = f"""
 WITH carterizado AS (
     SELECT
         LTRIM(RTRIM(c.rut)) AS rut,
+        NULLIF(LTRIM(RTRIM(c.oper)), '') AS oper,
         LTRIM(RTRIM(c.ejecutivo)) AS ejecutivo,
         ROW_NUMBER() OVER (
-            PARTITION BY LTRIM(RTRIM(c.rut))
+            PARTITION BY COALESCE(NULLIF(LTRIM(RTRIM(c.oper)), ''), LTRIM(RTRIM(c.rut)))
             ORDER BY c.fecha_carga DESC, c.id DESC
         ) AS rn
     FROM dbo.tmp_carterizado_ITAU_VENCIDA c
     WHERE c.mes_carterizado = ?
 ), base AS (
     SELECT
-        ISNULL(NULLIF(car.ejecutivo, ''), '{DEFAULT_EXECUTIVE}') AS Ejecutivo,
+        ISNULL(NULLIF(COALESCE(cop.ejecutivo, car.ejecutivo), ''), '{DEFAULT_EXECUTIVE}') AS Ejecutivo,
         b.RUT,
         CASE UPPER(LTRIM(RTRIM(b.GLOSA_TIPO_CARTERA)))
             WHEN 'CONSUMO' THEN 'CONSUMO'
@@ -96,6 +98,10 @@ WITH carterizado AS (
     LEFT HASH JOIN carterizado car
         ON car.rut = CONVERT(varchar(20), b.RUT)
        AND car.rn = 1
+       AND car.oper IS NULL
+    LEFT HASH JOIN carterizado cop
+        ON cop.oper = LTRIM(RTRIM(b.OPER))
+       AND cop.rn = 1
     WHERE b.fecha_carga = ?
       AND b.GESTOR = ?
       /*MEDIBLES*/
@@ -593,6 +599,7 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
     metas = _load_metas(periodo)
     ajuste = itau_factura_ajustes.ajustes(periodo)
     excluidas = ajuste["excluidas"] if ajuste else {}
+    pagos_factura = ajuste.get("fecha_pago", {}) if ajuste else {}
     cte_sql, params = _base_cte(periodo, fecha_carga, _filtros_calculo(periodo))
     params += [periodo, fecha_carga, GESTOR_PHOENIX, periodo, fecha_carga]
     rows = run_query(
@@ -616,7 +623,9 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
     )
     filas = []
     for row in rows:
-        motivo = excluidas.get(itau_factura_ajustes.clave(row.get("RUT"), row.get("OPER")))
+        clave = itau_factura_ajustes.clave(row.get("RUT"), row.get("OPER"))
+        motivo = excluidas.get(clave)
+        pago_factura = pagos_factura.get(clave)
         filas.append(
             {
                 "ejecutivo": row.get("Ejecutivo") or DEFAULT_EXECUTIVE,
@@ -630,6 +639,9 @@ def get_contencion_detalle(filters: dict) -> list[dict]:
                 "saldo_cont": 0.0 if motivo else float(row.get("Saldo_Cont") or 0),
                 "fecha_pago": _clean_text(row.get("fecha_pago")) or None,
                 "primera_gestion": _clean_text(row.get("primera_gestion")) or None,
+                # FECHA_PAGO de la factura del banco (dia real del pago); None si el mes no tiene factura o la
+                # operacion no viene en ella.
+                "fecha_pago_factura": pago_factura.isoformat() if pago_factura else None,
                 "meta_pct": metas.get(row.get("Producto"), {}).get("fases", {}).get(row.get("Fase")),
                 # Contenido que no cuenta por la factura del banco (honorario 0 o no facturado, sin apelacion).
                 "ajuste_factura": motivo,

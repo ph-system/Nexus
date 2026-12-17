@@ -3,10 +3,11 @@
 Solo lo abren el super admin y los usuarios con el panel asignado (auth/permissions.py, SOLO_ASIGNADOS).
 
 Formulario de previsualizar / cargar / rechazos:
-- archivo: el Excel.
+- archivo: el Excel, o el texto pegado desde Excel (el panel lo envia como 'Pegado desde Excel.tsv').
 - cartera: codigo; en previsualizar puede ir vacio (se reconoce por el nombre del archivo).
 - mes: 'YYYY-MM', obligatorio: todas las filas se cargan en ese mes (el Excel no trae columna de mes).
 - ejecutivos: JSON {nombre en el archivo: nombre elegido} con las elecciones manuales ("" = como viene).
+- modo: 'reemplazar' (el mes completo, por defecto) o 'agregar' (suma al mes; solo pisa los clientes que vienen).
 """
 import json
 
@@ -72,8 +73,9 @@ def previsualizar(
     cartera: str = Form(""),
     mes: str = Form(""),
     ejecutivos: str = Form(""),
+    modo: str = Form("reemplazar"),
 ) -> dict:
-    return _call(svc.previsualizar, cartera, archivo.filename or "", _leer(archivo), mes, _manual(ejecutivos))
+    return _call(svc.previsualizar, cartera, archivo.filename or "", _leer(archivo), mes, _manual(ejecutivos), modo)
 
 
 @router.post("/cargar")
@@ -82,10 +84,11 @@ def cargar(
     cartera: str = Form(...),
     mes: str = Form(""),
     ejecutivos: str = Form(""),
+    modo: str = Form("reemplazar"),
     user: dict = Depends(require_module(MODULO)),
 ) -> dict:
     return _call(
-        svc.cargar, cartera, archivo.filename or "", _leer(archivo), user.get("email") or "", mes, _manual(ejecutivos)
+        svc.cargar, cartera, archivo.filename or "", _leer(archivo), user.get("email") or "", mes, _manual(ejecutivos), modo
     )
 
 

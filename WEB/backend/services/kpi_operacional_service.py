@@ -114,6 +114,11 @@ SEGMENTACION: dict[str, dict] = {
         "tramos": ["C1", "C2", "C3", "Susc. CV", "C5", "C6", "Pre Castigo", "Castigo"],
         "zonas": ["Norte", "Metropolitana", "Sur"],
     },
+    # Bench judicial (gestiones CRM 518). Pagos: Vigente = baja de la deuda con ultimo pago en el mes; Castigo = logro de
+    # recupero de Procuradores (ver SQL/007).
+    "SC JUDICIAL": {
+        "carteras": ["VIGENTE", "CASTIGO"],
+    },
     # Itau: un mandante por cartera. Canal = el de la contencion (los valores salen de los datos); Castigo no lo trae.
     "ITAÚ VIGENTE": {
         "tramo_label": "Fase",
@@ -135,11 +140,14 @@ SEGMENTACION: dict[str, dict] = {
         "carteras": ["VIGENTE", "CASTIGO", "+365"],
     },
     "FORUM": {
-        # Sin saldo asignado ni pagos: solo casos y gestiones (CRM 574).
+        # Asignacion del CRM 3.0 (documento_crm.py); pagos de Procuradores, como Castigo. Sin clasificar: el CRM no dice la cartera.
+        "carteras": ["VIGENTE", "CASTIGO", "SIN CLASIFICAR"],
+    },
+    "TANNER": {
         "carteras": ["VIGENTE", "CASTIGO"],
     },
-    # Cartera castigo sin filtros adicionales (asignacion ETL/etl_asignacion_veritus.py); gestiones CRM 575,
-    # sin pagos por ahora.
+    # Cartera castigo sin filtros adicionales (asignacion del CRM 3.0, documento_crm.py); gestiones CRM 575,
+    # pagos de dbo.tmp_veritus_pagos.
     "VERITUS": {},
 }
 

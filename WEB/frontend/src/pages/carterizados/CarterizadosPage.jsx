@@ -14,7 +14,9 @@ import useDataVersion from "../../hooks/useDataVersion";
 // 1. Se elige el mes de carga: todas las filas van a ese mes (el Excel no trae columna de mes).
 // 2. Se sueltan uno o varios Excel: cada uno se valida solo y su cartera se reconoce por el nombre.
 // 3. Se revisan avisos y ejecutivos (los nombres se llevan a los ya conocidos; se puede elegir a mano).
-// 4. "Cargar" reenvia cada archivo y reemplaza sus meses en la tabla de su cartera.
+// 4. "Cargar" reenvia cada archivo: "Reemplazar mes" borra el mes y lo carga completo; "Agregar al mes" suma
+//    las filas (un cliente que ya estaba pasa al ejecutivo nuevo).
+// Tambien se puede pegar lo copiado desde Excel: se envia como archivo .tsv y sigue el mismo camino.
 
 const BREADCRUMB = [
   { label: "Inicio", to: "/" },
@@ -56,6 +58,12 @@ function opcionesMes() {
 }
 
 let siguienteId = 1;
+let siguientePegado = 1;
+
+const MODOS = [
+  { valor: "reemplazar", texto: "Reemplazar mes" },
+  { valor: "agregar", texto: "Agregar al mes" },
+];
 
 // Ejecutivos que conviene mirar: los que cambian de nombre o no calzan con uno conocido.
 const revisar = (e) => e.origen !== "tabla" || e.nombre !== e.original;
@@ -66,10 +74,11 @@ function Estado({ item }) {
   if (item.estado === "error") return <span className="text-danger">{item.error}</span>;
   if (item.estado === "cargado") {
     const r = item.resultado;
+    const agregar = r.modo === "agregar";
     return (
       <span className="text-success">
-        <i className="bi bi-check-circle-fill" aria-hidden="true" /> Cargado: {formatNum(r.insertadas)} filas
-        {r.eliminadas > 0 && ` (reemplazó ${formatNum(r.eliminadas)})`}
+        <i className="bi bi-check-circle-fill" aria-hidden="true" /> {agregar ? "Agregado" : "Cargado"}: {formatNum(r.insertadas)} filas
+        {r.eliminadas > 0 && (agregar ? ` (${formatNum(r.eliminadas)} ya estaban y se actualizaron)` : ` (reemplazó ${formatNum(r.eliminadas)})`)}
       </span>
     );
   }
@@ -207,6 +216,7 @@ export default function CarterizadosPage() {
   const [arrastrando, setArrastrando] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [pegar, setPegar] = useState({ abierto: false, cartera: "", texto: "" });
   const inputRef = useRef(null);
   const mesRef = useRef(mes);
   mesRef.current = mes;
@@ -229,7 +239,13 @@ export default function CarterizadosPage() {
     const next = { ...item, ...cambios };
     actualizar(item.id, { ...cambios, estado: "validando", error: "" });
     try {
-      const previa = await previsualizarCarterizado({ archivo: next.file, cartera: next.cartera, mes: mesRef.current, ejecutivos: next.manual });
+      const previa = await previsualizarCarterizado({
+        archivo: next.file,
+        cartera: next.cartera,
+        mes: mesRef.current,
+        ejecutivos: next.manual,
+        modo: next.modo,
+      });
       actualizar(item.id, { estado: "listo", previa, cartera: previa.cartera || next.cartera });
     } catch (err) {
       actualizar(item.id, { estado: "error", error: err.message, previa: null });
@@ -239,7 +255,7 @@ export default function CarterizadosPage() {
   function agregarArchivos(lista) {
     const nuevos = [...lista]
       .filter((f) => /\.xlsx$/i.test(f.name))
-      .map((file) => ({ id: siguienteId++, file, cartera: "", manual: {}, estado: "validando", previa: null, incluir: true }));
+      .map((file) => ({ id: siguienteId++, file, nombre: file.name, cartera: "", modo: "reemplazar", manual: {}, estado: "validando", previa: null, incluir: true }));
     if (nuevos.length < lista.length) {
       setError("Solo se aceptan archivos Excel .xlsx");
     } else {
@@ -247,6 +263,20 @@ export default function CarterizadosPage() {
     }
     setItems((prev) => [...prev.filter((it) => it.estado !== "cargado"), ...nuevos]);
     nuevos.forEach((item) => validar(item));
+  }
+
+  // Lo pegado desde Excel viaja como un archivo .tsv (columnas separadas por tabulador). Por defecto se agrega
+  // al mes: lo usual es sumar unos pocos clientes.
+  function agregarPegado() {
+    const texto = pegar.texto.trim();
+    if (!pegar.cartera || !texto) return;
+    const nombre = `Pegado desde Excel ${siguientePegado++}`;
+    const file = new File([texto], `${nombre}.tsv`, { type: "text/tab-separated-values" });
+    const item = { id: siguienteId++, file, nombre, cartera: pegar.cartera, modo: "agregar", manual: {}, estado: "validando", previa: null, incluir: true };
+    setError("");
+    setItems((prev) => [...prev.filter((it) => it.estado !== "cargado"), item]);
+    setPegar((prev) => ({ ...prev, texto: "", abierto: false }));
+    validar(item);
   }
 
   function onDrop(event) {
@@ -269,10 +299,10 @@ export default function CarterizadosPage() {
     setItems((prev) => prev.filter((it) => it.id !== id));
   }
 
-  // Dos archivos del lote que cargan la misma cartera y mes: el ultimo reemplaza al anterior.
+  // Dos archivos del lote que cargan la misma cartera y mes: si el ultimo reemplaza el mes, borra lo del anterior.
   const conLote = items.map((it, i) => {
     const meses = (it.previa?.meses || []).map((m) => m.periodo);
-    const choca = items.slice(0, i).find(
+    const choca = it.modo !== "agregar" && items.slice(0, i).find(
       (otro) =>
         otro.incluir &&
         otro.estado === "listo" &&
@@ -281,7 +311,7 @@ export default function CarterizadosPage() {
         (otro.previa.meses || []).some((m) => meses.includes(m.periodo))
     );
     return choca && it.estado === "listo"
-      ? { ...it, lote: `Otro archivo del lote (${choca.file.name}) también carga ${it.previa.nombre} en ese mes: este lo reemplazará.` }
+      ? { ...it, lote: `Otro archivo del lote (${choca.nombre}) también carga ${it.previa.nombre} en ese mes: este reemplaza el mes completo y borra lo del otro.` }
       : it;
   });
 
@@ -292,7 +322,7 @@ export default function CarterizadosPage() {
     if (!cargables.length) return;
     if (
       conAvisos.length &&
-      !window.confirm(`${conAvisos.length} de ${cargables.length} archivos tienen avisos (${conAvisos.map((it) => it.file.name).join(", ")}). ¿Cargar igual?`)
+      !window.confirm(`${conAvisos.length} de ${cargables.length} archivos tienen avisos (${conAvisos.map((it) => it.nombre).join(", ")}). ¿Cargar igual?`)
     ) {
       return;
     }
@@ -301,7 +331,13 @@ export default function CarterizadosPage() {
     for (const it of cargables) {
       actualizar(it.id, { estado: "cargando" });
       try {
-        const resultado = await cargarCarterizado({ archivo: it.file, cartera: it.previa.cartera, mes: mesRef.current, ejecutivos: it.manual });
+        const resultado = await cargarCarterizado({
+          archivo: it.file,
+          cartera: it.previa.cartera,
+          mes: mesRef.current,
+          ejecutivos: it.manual,
+          modo: it.modo,
+        });
         actualizar(it.id, { estado: "cargado", resultado });
       } catch (err) {
         actualizar(it.id, { estado: "error", error: err.message });
@@ -330,7 +366,7 @@ export default function CarterizadosPage() {
     <div className="pd-page">
       <PageHeader
         title="Carga de carterizados"
-        subtitle="Suelta los Excel del mes: se reconoce la cartera, se validan y se ajustan los nombres de ejecutivos. Cada carga reemplaza completo el mes en la tabla de su cartera."
+        subtitle="Suelta los Excel del mes o pega lo copiado desde Excel: se reconoce la cartera, se validan y se ajustan los nombres de ejecutivos. Cada carga reemplaza el mes completo o, con «Agregar al mes», solo suma sus filas."
         breadcrumb={BREADCRUMB}
       />
 
@@ -383,6 +419,62 @@ export default function CarterizadosPage() {
           />
         </div>
 
+        <div className="mt-2">
+          <button
+            type="button"
+            className="pd-btn pd-btn-ghost pd-btn-sm"
+            onClick={() => setPegar((prev) => ({ ...prev, abierto: !prev.abierto }))}
+            disabled={Boolean(busy)}
+          >
+            <i className="bi bi-clipboard" aria-hidden="true" /> Pegar desde Excel
+          </button>
+        </div>
+        {pegar.abierto && (
+          <div className="ct-pegar mt-2">
+            <div className="d-flex flex-wrap align-items-center gap-2 mb-2">
+              <span className="pd-label mb-0">Cartera</span>
+              <select
+                className="form-select form-select-sm w-auto"
+                value={pegar.cartera}
+                onChange={(e) => setPegar((prev) => ({ ...prev, cartera: e.target.value }))}
+              >
+                <option value="">Elegir…</option>
+                {resumen.map((c) => (
+                  <option key={c.codigo} value={c.codigo}>
+                    {c.nombre}
+                  </option>
+                ))}
+              </select>
+              {pegar.cartera && (
+                <span className="pd-muted small">
+                  Columnas: {resumen.find((c) => c.codigo === pegar.cartera)?.columnas.join(", ")} (en ese orden, o con su fila de encabezados).
+                </span>
+              )}
+            </div>
+            <textarea
+              className="form-control form-control-sm font-monospace"
+              rows={6}
+              placeholder="Copia las celdas en Excel (Ctrl+C) y pégalas aquí (Ctrl+V)"
+              value={pegar.texto}
+              onChange={(e) => setPegar((prev) => ({ ...prev, texto: e.target.value }))}
+            />
+            <div className="d-flex flex-wrap align-items-center gap-2 mt-2">
+              <button
+                type="button"
+                className="pd-btn pd-btn-primary pd-btn-sm"
+                onClick={agregarPegado}
+                disabled={!pegar.cartera || !pegar.texto.trim() || Boolean(busy)}
+              >
+                <i className="bi bi-check2" aria-hidden="true" /> Validar lo pegado
+              </button>
+              <span className="pd-muted small">
+                {pegar.texto.trim() ? `${formatNum(pegar.texto.trim().split(/\r?\n/).length)} líneas. ` : ""}Se agrega al mes por defecto; puedes
+                cambiarlo en la tabla.
+              </span>
+            </div>
+          </div>
+        )}
+
         {items.length > 0 && (
           <>
             <div className="pd-table-scroll mt-3">
@@ -393,6 +485,7 @@ export default function CarterizadosPage() {
                     <th>Archivo</th>
                     <th>Cartera</th>
                     <th>Mes</th>
+                    <th>Modo</th>
                     <th className="pd-num">Válidas</th>
                     <th className="pd-num">Hoy en la tabla</th>
                     <th className="pd-num">Rechazadas</th>
@@ -415,10 +508,10 @@ export default function CarterizadosPage() {
                               checked={it.incluir}
                               disabled={it.estado === "cargado" || Boolean(busy)}
                               onChange={(e) => actualizar(it.id, { incluir: e.target.checked })}
-                              aria-label={`Incluir ${it.file.name}`}
+                              aria-label={`Incluir ${it.nombre}`}
                             />
                           </td>
-                          <td>{it.file.name}</td>
+                          <td>{it.nombre}</td>
                           <td>
                             <select
                               className="form-select form-select-sm"
@@ -435,6 +528,21 @@ export default function CarterizadosPage() {
                             </select>
                           </td>
                           <td>{(p?.meses || []).map((m) => formatPeriodo(m.periodo)).join(", ")}</td>
+                          <td>
+                            <select
+                              className="form-select form-select-sm"
+                              value={it.modo}
+                              onChange={(e) => validar(it, { modo: e.target.value })}
+                              disabled={it.estado === "cargado" || it.estado === "cargando" || Boolean(busy)}
+                              aria-label={`Modo de carga de ${it.nombre}`}
+                            >
+                              {MODOS.map((m) => (
+                                <option key={m.valor} value={m.valor}>
+                                  {m.texto}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
                           <td className="pd-num">{p?.cartera ? formatNum(p.validas) : ""}</td>
                           <td className="pd-num">{p?.cartera ? formatNum(hoy) : ""}</td>
                           <td className="pd-num">{p?.cartera ? formatNum(p.rechazadas) : ""}</td>
@@ -453,7 +561,7 @@ export default function CarterizadosPage() {
                                 className="pd-btn pd-btn-ghost pd-btn-sm pd-btn-danger-text"
                                 onClick={() => quitar(it.id)}
                                 disabled={Boolean(busy)}
-                                aria-label={`Quitar ${it.file.name}`}
+                                aria-label={`Quitar ${it.nombre}`}
                               >
                                 <i className="bi bi-x-lg" aria-hidden="true" />
                               </button>
@@ -462,14 +570,14 @@ export default function CarterizadosPage() {
                         </tr>
                         {abierto === it.id && puedeAbrir && (
                           <tr>
-                            <td colSpan={9}>
+                            <td colSpan={10}>
                               <Detalle
                                 item={it}
                                 busy={busy}
                                 onEjecutivo={(original, nombre) => onEjecutivo(it, original, nombre)}
                                 onRechazos={() =>
                                   descargar(`rech-${it.id}`, () =>
-                                    downloadCarterizadoRechazos({ archivo: it.file, cartera: p.cartera, mes, ejecutivos: it.manual })
+                                    downloadCarterizadoRechazos({ archivo: it.file, cartera: p.cartera, mes, ejecutivos: it.manual, modo: it.modo })
                                   )
                                 }
                               />
@@ -490,7 +598,10 @@ export default function CarterizadosPage() {
               </button>
               {cargables.length > 0 && (
                 <span className="pd-muted">
-                  Se reemplazan los meses indicados en {[...new Set(cargables.map((it) => it.previa.nombre))].join(", ")}.
+                  {cargables.some((it) => it.modo !== "agregar") &&
+                    `Se reemplaza el mes completo en ${[...new Set(cargables.filter((it) => it.modo !== "agregar").map((it) => it.previa.nombre))].join(", ")}. `}
+                  {cargables.some((it) => it.modo === "agregar") &&
+                    `Se agregan filas en ${[...new Set(cargables.filter((it) => it.modo === "agregar").map((it) => it.previa.nombre))].join(", ")}.`}
                   {conAvisos.length > 0 && ` Revisa los avisos de ${conAvisos.length} ${conAvisos.length === 1 ? "archivo" : "archivos"}.`}
                 </span>
               )}

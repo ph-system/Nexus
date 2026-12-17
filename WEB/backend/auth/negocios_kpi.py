@@ -2,7 +2,8 @@
 
 Regla: los supervisores ven en los KPI solo los negocios de las productividades a las que tienen acceso
 (auth/permissions.py). Asi, al cambiarle la productividad a un supervisor, su KPI cambia solo. Un supervisor
-sin productividad no ve ningun negocio. Los demas roles no se restringen.
+sin productividad no ve ningun negocio. Los demas roles no se restringen. Excepcion: NEGOCIOS_POR_USUARIO, para
+negocios sin productividad propia.
 
 Cada fuente nombra los negocios a su manera:
   - "bench": columna negocio de dbo.tmp_BENCH_CONTROL_DIARIO (BENCH, KPI Avance Phoenix y KPI diario).
@@ -33,6 +34,12 @@ NEGOCIOS_POR_PRODUCTIVIDAD: dict[str, dict[str, list[str]]] = {
     "sc-piloto": {"bench": ["SC TELEFONIA PILOTO"], "operacional": ["SC PILOTO"]},
 }
 
+# Negocios que ve un supervisor en particular, ademas de los de su productividad (correo en minusculas).
+NEGOCIOS_POR_USUARIO: dict[str, dict[str, list[str]]] = {
+    # Christian Luco: estos negocios no tienen productividad; entre los supervisores, solo los ve esta cuenta.
+    "cluco@phlegal.cl": {"operacional": ["SC JUDICIAL", "TANNER", "FORUM"]},
+}
+
 SIN_NEGOCIO = "No tienes un negocio asignado para ver los KPI. Pide al administrador que te asigne la productividad de tu negocio."
 
 
@@ -51,6 +58,8 @@ def negocios_permitidos(user: dict | None, fuente: str) -> set[str] | None:
     for modulo, fuentes in NEGOCIOS_POR_PRODUCTIVIDAD.items():
         if modulo in acceso:
             permitidos.update(normalizar(v) for v in fuentes.get(fuente, []))
+    propios = NEGOCIOS_POR_USUARIO.get(str(user.get("email") or "").strip().lower(), {})
+    permitidos.update(normalizar(v) for v in propios.get(fuente, []))
     return permitidos
 
 

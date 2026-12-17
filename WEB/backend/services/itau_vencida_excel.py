@@ -41,7 +41,7 @@ def _hoja_cumplimientos(ws, general: dict, negocios: dict) -> None:
     for producto in PRODUCTOS:
         fases, pond = _metas_producto(general["metas"], producto)
         if fases:
-            grupos = _grupos_producto(producto, fases, pond, False, top + 2 + n)
+            grupos = _grupos_producto(producto, fases, pond)
             detalle.append((producto, _filas_producto(rows, producto, pond), grupos, top))
             top += 2 + n + 1 + 3
 
@@ -100,12 +100,16 @@ def build_excel(fecha_carga: str | None) -> tuple:
         wb, "CONTENCION",
         [("EJECUTIVO", 28, None), ("RUT", 12, None), ("NOMBRE", 36, None), ("OPERACIÓN", 26, None),
          ("PRODUCTO", 14, None), ("FASE", 7, None), ("SALDO INICIAL", 16, MONEDA),
-         ("SALDO CONT. BANCO", 17, MONEDA), ("SALDO CONT. VÁLIDO", 18, MONEDA), ("FECHA PAGO", 12, FECHA),
-         ("PRIMERA GESTIÓN", 16, FECHA), ("META FASE", 11, PCT)] + ([("AJUSTE FACTURA", 26, None)] if ajuste else []),
+         ("SALDO CONT. BANCO", 17, MONEDA), ("SALDO CONT. VÁLIDO", 18, MONEDA), ("FECHA CONTENCIÓN", 18, FECHA)]
+        # FECHA CONTENCION: primera foto de contencion en que aparece contenida. Con factura del mes, ademas el dia
+        # real del pago segun el banco.
+        + ([("FECHA PAGO FACTURA", 19, FECHA)] if ajuste else [])
+        + [("PRIMERA GESTIÓN", 16, FECHA), ("META FASE", 11, PCT)] + ([("AJUSTE FACTURA", 26, None)] if ajuste else []),
         [
             [f["ejecutivo"], f["rut"], f["nombre"], f["operacion"], f["producto"], f["fase"], f["saldo_ini"],
-             f["saldo_cont_banco"], f["saldo_cont"], _fecha(f["fecha_pago"]), _fecha(f["primera_gestion"]),
-             f["meta_pct"]] + ([f["ajuste_factura"]] if ajuste else [])
+             f["saldo_cont_banco"], f["saldo_cont"], _fecha(f["fecha_pago"])]
+            + ([_fecha(f["fecha_pago_factura"])] if ajuste else [])
+            + [_fecha(f["primera_gestion"]), f["meta_pct"]] + ([f["ajuste_factura"]] if ajuste else [])
             for f in ordenar_por_apellido(sin_phoenix(get_contencion_detalle(filtros)))
         ],
     )

@@ -254,8 +254,10 @@ El proyecto crea o consulta, entre otras, las siguientes entidades:
 - `dbo.vw_BIT_data`
 - `dbo.tmp_LA_asignacion`
 - `dbo.tmp_LA_pagos`
-- `dbo.tmp_asignacion_forum` (asignacion FORUM para el KPI Operacional; se carga con `python ETL\etl_asignacion_forum.py [YYYYMM]`, por defecto el mes actual y el archivo `ASIGNACION FORUM.xlsx` de la raiz, configurable con `ASIGNACION_FORUM_FOLDER` / `ASIGNACION_FORUM_FILENAME`)
-- `dbo.tmp_asignacion_veritus` (asignacion VERITUS, cartera castigo, para el KPI Operacional; se carga con `python ETL\etl_asignacion_veritus.py [archivo.xlsx] [YYYYMM]`, por defecto el `cartera_Firma_Phoenix_*.xlsx` mas reciente de la raiz y el mes de su FECHA_ASIGNACION, configurable con `ASIGNACION_VERITUS_FOLDER` / `ASIGNACION_VERITUS_PATTERN`)
+- `dbo.tmp_documento_crm` (copia diaria de la asignacion de Tanner, Forum y Veritus desde la tabla `documento` del CRM 3.0, para el KPI Operacional; la toma sola el backend cada 15 minutos si hubo cambios, `WEB/backend/documento_crm.py`; usa `DB3_*` y se apaga con `DOCUMENTO_CRM=0`; tabla: `SQL/025_documento_crm.sql`)
+- `dbo.tmp_asignacion_forum` (asignacion FORUM para el KPI Operacional en los meses sin copia del CRM; se carga con `python ETL\etl_asignacion_forum.py [YYYYMM]`, por defecto el mes actual y el archivo `ASIGNACION FORUM.xlsx` de la raiz, configurable con `ASIGNACION_FORUM_FOLDER` / `ASIGNACION_FORUM_FILENAME`)
+- `dbo.tmp_veritus_pagos` (pagos de Veritus para el KPI Operacional, una fila por pago; se cargan con la lista que entrega el negocio; tabla: `SQL/026_veritus_pagos.sql`)
+- `dbo.tmp_asignacion_veritus` (asignacion VERITUS, cartera castigo, para el KPI Operacional en los meses sin copia del CRM; se carga con `python ETL\etl_asignacion_veritus.py [archivo.xlsx] [YYYYMM]`, por defecto el `cartera_Firma_Phoenix_*.xlsx` mas reciente de la raiz y el mes de su FECHA_ASIGNACION, configurable con `ASIGNACION_VERITUS_FOLDER` / `ASIGNACION_VERITUS_PATTERN`)
 
 Las metas mensuales se ingresan en la web, en Metas > Ingreso de metas (`WEB/backend/services/metas_service.py`): SC Tardia, SC Piloto, General Motors, Santander Hipotecario, Itau Castigo, Vencida y Vigente, Banco Internacional y Procuradores. Escribe en las tablas `*_metas*` de cada negocio. El modulo se registra con `SQL/022_metas.sql`; lo abren solo el super admin y los usuarios a quienes se lo asigne.
 
